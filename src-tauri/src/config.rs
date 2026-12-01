@@ -59,6 +59,8 @@ pub struct PetConfig {
     pub wander_enabled: bool,
     #[serde(default)]
     pub follow_pointer: bool,
+    #[serde(default = "default_true")]
+    pub dim_on_hover: bool,
 }
 
 impl Default for PetConfig {
@@ -70,7 +72,26 @@ impl Default for PetConfig {
             wander_speed: 42.0,
             wander_enabled: true,
             follow_pointer: false,
+            dim_on_hover: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PetConfig;
+
+    #[test]
+    fn older_pet_configs_ignore_click_through_and_enable_hover_dimming() {
+        let mut value = serde_json::to_value(PetConfig::default()).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.insert("click_through".to_owned(), true.into());
+        fields.remove("dim_on_hover");
+        fields.insert("follow_pointer".to_owned(), true.into());
+        let pet: PetConfig = serde_json::from_value(value).unwrap();
+        assert!(serde_json::to_value(&pet).unwrap().get("click_through").is_none());
+        assert!(pet.dim_on_hover);
+        assert!(pet.follow_pointer);
     }
 }
 

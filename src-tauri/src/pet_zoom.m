@@ -8,10 +8,66 @@ bool deskpet_is_pinching(void) {
     return atomic_load_explicit(&previewActive, memory_order_relaxed);
 }
 
-@interface DeskPetPinch : NSMagnificationGestureRecognizer
+static NSRect petBody(NSRect frame) {
+    // Keep the window's outer ring available for dragging (isPetEdge in pet.ts).
+    CGFloat edge = fmin(NSWidth(frame), NSHeight(frame)) * 0.12;
+    return NSInsetRect(frame, edge, edge);
+}
+
+static NSPoint clampedOrigin(NSPoint origin, NSSize size, NSRect workArea) {
+    return NSMakePoint(fmax(NSMinX(workArea), fmin(origin.x, NSMaxX(workArea) - size.width)),
+                       fmax(NSMinY(workArea), fmin(origin.y, NSMaxY(workArea) - size.height)));
+}
+
+static NSPoint evasionOrigin(NSRect frame, NSRect workArea, NSPoint cursor) {
+    const CGFloat gap = 16;
+    NSPoint candidates[] = {
+        NSMakePoint(cursor.x + gap, NSMinY(frame)),
+        NSMakePoint(cursor.x - NSWidth(frame) - gap, NSMinY(frame)),
+        NSMakePoint(NSMinX(frame), cursor.y + gap),
+        NSMakePoint(NSMinX(frame), cursor.y - NSHeight(frame) - gap),
+    };
+    NSPoint best = frame.origin;
+    CGFloat shortest = INFINITY;
+    for (NSUInteger i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        NSPoint origin = clampedOrigin(candidates[i], frame.size, workArea);
+        NSRect target = {origin, frame.size};
+        if (!NSContainsRect(workArea, target) || NSPointInRect(cursor, NSInsetRect(target, -1, -1))) continue;
+        CGFloat distance = hypot(origin.x - NSMinX(frame), origin.y - NSMinY(frame));
+        if (distance < shortest) {
+            shortest = distance;
+            best = origin;
+        }
+    }
+    return best;
+}
+
+bool deskpet_evade_pointer(void *view) {
+    NSWindow *window = ((__bridge WKWebView *)view).window;
+    if (!window.isVisible || deskpet_is_pinching() || NSEvent.pressedMouseButtons) return false;
+    NSRect frame = window.frame;
+    NSPoint cursor = NSEvent.mouseLocation;
+    if (!NSPointInRect(cursor, petBody(frame))) return false;
+
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (NSPointInRect(cursor, candidate.frame)) {
+            screen = candidate;
+            break;
+        }
+    }
+    if (!screen) return false;
+    NSPoint origin = evasionOrigin(frame, screen.visibleFrame, cursor);
+    if (NSEqualPoints(origin, frame.origin)) return false;
+    [window setFrameOrigin:origin];
+    return true;
+}
+
+@interface DeskPetPinch : NSMagnificationGestureRecognizer <NSGestureRecognizerDelegate>
 @property NSSize baseSize;
 @property double maximumScale;
 @property NSRect anchorFrame;
+@property NSPoint anchorFraction;
 @property NSRect targetFrame;
 @property NSRect viewport;
 @property NSRect workArea;
@@ -24,6 +80,15 @@ bool deskpet_is_pinching(void) {
 @end
 
 @implementation DeskPetPinch
+- (BOOL)gestureRecognizerShouldBegin:(NSGestureRecognizer *)gesture {
+    NSWindow *window = gesture.view.window;
+    if (!window || NSEvent.pressedMouseButtons) return NO;
+    // The preview viewport is bigger than the visible pet while a pinch settles.
+    NSRect frame = deskpet_is_pinching() ? self.targetFrame : window.frame;
+    NSPoint cursor = NSEvent.mouseLocation;
+    return NSPointInRect(cursor, frame) && !NSPointInRect(cursor, petBody(frame));
+}
+
 - (NSRect)frameAtScale:(double)scale {
     NSRect anchor = self.anchorFrame;
     NSRect work = self.workArea;
@@ -33,10 +98,11 @@ bool deskpet_is_pinching(void) {
     double dpi = self.view.window.backingScaleFactor;
     double width = round(base.width * scale * dpi) / dpi;
     double height = round(base.height * scale * dpi) / dpi;
-    double x = round((NSMidX(anchor) - width / 2) * dpi) / dpi;
-    x = fmax(NSMinX(work), fmin(x, NSMaxX(work) - width));
-    double y = fmax(NSMinY(work), fmin(NSMinY(anchor), NSMaxY(work) - height));
-    return NSMakeRect(x, y, width, height);
+    NSPoint fraction = self.anchorFraction;
+    double x = round((NSMinX(anchor) + (NSWidth(anchor) - width) * fraction.x) * dpi) / dpi;
+    double y = round((NSMinY(anchor) + (NSHeight(anchor) - height) * fraction.y) * dpi) / dpi;
+    NSSize size = NSMakeSize(width, height);
+    return (NSRect){clampedOrigin(NSMakePoint(x, y), size, work), size};
 }
 
 - (void)sendPreview {
@@ -112,6 +178,11 @@ bool deskpet_is_pinching(void) {
                 if (!screen) return;
                 self.workArea = screen.visibleFrame;
                 self.targetFrame = self.anchorFrame = window.frame;
+                NSPoint cursor = NSEvent.mouseLocation;
+                NSRect frame = self.anchorFrame;
+                self.anchorFraction = NSMakePoint(
+                    fmax(0, fmin(1, (cursor.x - NSMinX(frame)) / NSWidth(frame))),
+                    fmax(0, fmin(1, (cursor.y - NSMinY(frame)) / NSHeight(frame))));
                 [self openViewport:window];
             }
             self.gestureScale = NSWidth(self.targetFrame) / self.baseSize.width;
@@ -150,6 +221,7 @@ void deskpet_install_pinch(void *view, double width, double height, double maxim
     DeskPetPinch *pinch = [[DeskPetPinch alloc] init];
     pinch.baseSize = NSMakeSize(width, height);
     pinch.maximumScale = maximumScale;
+    pinch.delegate = pinch;
     pinch.target = pinch;
     pinch.action = @selector(sendMagnification:);
     webview.allowsMagnification = NO;

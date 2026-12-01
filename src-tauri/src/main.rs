@@ -581,16 +581,19 @@ fn get_config(state: State<'_, AppState>) -> AppConfig {
 
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<'_, AppState>, cfg: AppConfig) -> Result<(), String> {
-    cfg.save(&state.cfg_dir).map_err(|e| e.to_string())?;
-
     let want_autostart = cfg.launch_at_login;
-    let changed = want_autostart != state.cfg.lock().unwrap().launch_at_login;
+    let pet = cfg.pet.clone();
+    let changed = {
+        let mut current = state.cfg.lock().unwrap();
+        let changed = want_autostart != current.launch_at_login;
+        cfg.save(&state.cfg_dir).map_err(|error| error.to_string())?;
+        *current = cfg;
+        changed
+    };
     if changed {
         apply_autostart(&app, want_autostart);
     }
 
-    let pet = cfg.pet.clone();
-    *state.cfg.lock().unwrap() = cfg;
     publish_pet_config(&app, &pet);
     log(&app, "info", "config", "配置已保存");
     Ok(())
@@ -855,6 +858,7 @@ fn set_pet_visible(app: AppHandle, visible: bool) -> Result<(), String> {
         win.hide()
     }
     .map_err(|error| error.to_string())?;
+    input::invalidate_hover(&app);
     tray::sync_visibility(&app, visible);
     let _ = app.emit_to("pet", "pet://visibility", visible);
     Ok(())
@@ -982,7 +986,8 @@ fn main() {
                 head: Mutex::new(HeadDetector::new()),
             });
 
-            tray::build(&handle, cfg.pet.model)?;
+            app.manage(input::HoverState::default());
+            tray::build(&handle, &cfg.pet)?;
             #[cfg(target_os = "macos")]
             install_pet_pinch(&handle);
             if show_on_launch {
@@ -1011,6 +1016,7 @@ fn main() {
             get_airpods_state,
             input::keyboard_input_allowed,
             input::request_keyboard_input,
+            input::pet_hovered,
             get_logs,
             clear_logs,
             bt_start,
@@ -1025,6 +1031,16 @@ fn main() {
             set_pet_model,
         ])
         .on_window_event(|window, event| {
+            if window.label() == "pet"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Moved(_)
+                        | tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                input::invalidate_hover(window.app_handle());
+            }
             // 关掉设置窗口不退出程序，只是隐藏
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "settings" {

@@ -17,6 +17,7 @@ type AppConfig = {
     wander_speed: number;
     wander_enabled: boolean;
     follow_pointer: boolean;
+    dim_on_hover: boolean;
   };
   airpods: {
     device_address?: string | null;
@@ -194,13 +195,20 @@ function deviceTab(): string {
       <button data-act="keyboard-access" ${keyboardAllowed ? "hidden" : ""}>开启输入监控</button>
       <span id="keyboard-status">${keyboardStatus()}</span>
     </div></div>
+    <div class="row"><div class="label">避让与缩放</div><div class="grow">
+      鼠标进入主体时工位会立即移开。将指针放在窗口外圈，可双指捏合缩放或按住拖动
+    </div></div>
+    <div class="row"><div class="label">悬停变淡</div><div class="grow">
+      <label class="switch"><input type="checkbox" data-field="pet.dim_on_hover" ${cfg.pet.dim_on_hover ? "checked" : ""} /><span></span></label>
+      <span style="margin-left:10px;color:var(--muted)">指针悬停时变淡，移开后恢复</span>
+    </div></div>
     <div class="row"><div class="label">惰性跟随</div><div class="grow">
       <label class="switch"><input type="checkbox" data-field="pet.follow_pointer" ${cfg.pet.follow_pointer ? "checked" : ""} /><span></span></label>
       <span style="margin-left:10px;color:var(--muted)">F10 切换。鼠标移远并停稳后，宠物才会跑过去坐下</span>
     </div></div>
     <div class="row"><div class="label">自由游走</div><div class="grow">
       <label class="switch"><input type="checkbox" data-field="pet.wander_enabled" ${cfg.pet.wander_enabled ? "checked" : ""} /><span></span></label>
-      <span style="margin-left:10px;color:var(--muted)">关闭游走和跟随后，宠物停在原地</span>
+      <span style="margin-left:10px;color:var(--muted)">在闲暇时自动换位置</span>
     </div></div>
     <div class="row"><div class="label">游走速度</div><div class="grow">
       <input type="number" data-field="pet.wander_speed" value="${cfg.pet.wander_speed}" min="5" max="200" step="1" style="width:90px" />
@@ -558,16 +566,25 @@ function bindEvents() {
       else if (el.type === "number") value = Number(el.value);
       if (field === "airpods.device_address" && value === "") value = null;
       setByPath(cfg, field, value);
-      void persist();
+      void persist().catch(async (error) => {
+        const saved = await invoke<AppConfig>("get_config").catch(() => undefined);
+        if (saved) {
+          cfg = saved;
+          render();
+        }
+        toast(`保存设置失败：${error}`);
+      });
     }
   });
 
   listen<LogEntry>("app://log", (e) => appendLog(e.payload)).catch(() => {});
   listen<AppConfig["pet"]>("pet://config", ({ payload }) => {
     cfg.pet.scale = payload.scale;
-    cfg.pet.follow_pointer = payload.follow_pointer;
-    const followSwitch = document.querySelector<HTMLInputElement>('[data-field="pet.follow_pointer"]');
-    if (followSwitch) followSwitch.checked = payload.follow_pointer;
+    for (const field of ["follow_pointer", "dim_on_hover"] as const) {
+      cfg.pet[field] = payload[field];
+      const control = document.querySelector<HTMLInputElement>(`[data-field="pet.${field}"]`);
+      if (control) control.checked = payload[field];
+    }
     if (isPetModel(payload.model) && cfg.pet.model !== payload.model) {
       cfg.pet.model = payload.model;
       if (activeTab === "appearance") render();

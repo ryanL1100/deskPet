@@ -4,7 +4,7 @@ use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem,
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::config::PetModel;
+use crate::config::{PetConfig, PetModel};
 
 struct TrayControls {
     visibility: CheckMenuItem<Wry>,
@@ -25,11 +25,11 @@ pub fn sync_model(app: &AppHandle, selected: PetModel) {
     }
 }
 
-pub fn build(app: &AppHandle, selected: PetModel) -> tauri::Result<()> {
+pub fn build(app: &AppHandle, pet: &PetConfig) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开设置…", true, None::<&str>)?;
     let visibility = CheckMenuItem::with_id(app, "toggle", "显示桌面宠物", true, false, None::<&str>)?;
     let models: Vec<_> = PetModel::ALL.into_iter().map(|model| {
-        let item = CheckMenuItem::with_id(app, model.id(), model.label(), true, model == selected, None::<&str>)?;
+        let item = CheckMenuItem::with_id(app, model.id(), model.label(), true, model == pet.model, None::<&str>)?;
         Ok::<_, tauri::Error>((model, item))
     }).collect::<tauri::Result<_>>()?;
     let choices: Vec<&dyn IsMenuItem<Wry>> = models.iter().map(|(_, item)| item as &dyn IsMenuItem<Wry>).collect();

@@ -1,9 +1,21 @@
+.pet-window {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+.pet-window.pet-edge-hovered { cursor: grab; }
+.pet-window.pet-edge-hovered:active { cursor: grabbing; }
+
 .pet-stage {
   position: relative;
   width: 280px;
   height: 252px;
   transform-origin: top left;
+  transition: opacity 180ms ease;
 }
+
+.pet-stage.hover-dimmed { opacity: 0.3; }
 
 .pet-actor {
   position: absolute;

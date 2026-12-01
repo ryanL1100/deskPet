@@ -9,7 +9,14 @@ import type { createPetScene, PetModel, PetMood } from "./pet-scene";
 type Mood = PetMood;
 type FollowMotion = { left: boolean; speed: number };
 type PointerFeedback = { dx: number; dy: number; speed: number; buttons: number; scroll: number };
-type PetSettings = { wander_speed?: number; wander_enabled?: boolean; follow_pointer?: boolean; model?: PetModel; scale?: number };
+type PetSettings = {
+  wander_speed?: number;
+  wander_enabled?: boolean;
+  follow_pointer?: boolean;
+  dim_on_hover?: boolean;
+  model?: PetModel;
+  scale?: number;
+};
 type Pinch = CustomEvent<
   { phase: "start" } |
   { phase: "preview"; scale: number; x: number; y: number } |
@@ -31,6 +38,7 @@ const PET_MARKUP = `
 
 export function mount() {
   const app = document.getElementById("app")!;
+  app.classList.add("pet-window");
   app.innerHTML = PET_MARKUP;
 
   const win = getCurrentWindow();
@@ -59,6 +67,8 @@ export function mount() {
   let speed = 42;
   let wander = true;
   let followPointer = false;
+  let dimOnHover = false;
+  let hovered = false;
   let pauseUntil = 0;
   let baseMood: Mood = "idle";
   let transient: { mood: Mood; until: number } | undefined;
@@ -124,6 +134,7 @@ export function mount() {
 
   function setVisibility(visible: boolean) {
     shown = visible;
+    updateHoverAppearance();
     if (!shown) {
       following = undefined;
       scene?.resetFollow();
@@ -324,10 +335,24 @@ export function mount() {
     );
   }
 
-  actor.addEventListener("pointerdown", async (e) => {
-    if (pinching) return;
+  function isPetEdge(event: MouseEvent) {
+    const { innerWidth: width, innerHeight: height } = window;
+    const { clientX: x, clientY: y } = event;
+    // Match petBody in the native pinch and evasion handlers.
+    const edge = Math.min(width, height) * 0.12;
+    return x < edge || x >= width - edge || y < edge || y >= height - edge;
+  }
+
+  app.addEventListener("pointermove", (event) => {
+    app.classList.toggle("pet-edge-hovered", !pinching && isPetEdge(event));
+  });
+  app.addEventListener("pointerleave", () => app.classList.remove("pet-edge-hovered"));
+
+  app.addEventListener("pointerdown", async (e) => {
+    if (pinching || !(e.target instanceof Node)) return;
+    const edge = isPetEdge(e);
     const now = performance.now();
-    const control = controlAt(e);
+    const control = !edge && actor.contains(e.target) ? controlAt(e) : undefined;
     if (control) {
       e.preventDefault();
       lastLocalClick = lastInteraction = now;
@@ -335,8 +360,8 @@ export function mount() {
       else tapMouse(control.mask, 0, now);
       return;
     }
-    if (e.button !== 0 || !(e.target instanceof Node && petEl.contains(e.target))) return;
-    pauseUntil = performance.now() + 1400;
+    if (e.button !== 0 || !(edge || petEl.contains(e.target))) return;
+    pauseUntil = now + 1400;
     try {
       await win.startDragging();
     } catch {
@@ -402,6 +427,10 @@ export function mount() {
   function updateConfig(cfg: PetSettings) {
     if (typeof cfg.wander_speed === "number") speed = cfg.wander_speed;
     if (typeof cfg.wander_enabled === "boolean") wander = cfg.wander_enabled;
+    if (typeof cfg.dim_on_hover === "boolean") {
+      dimOnHover = cfg.dim_on_hover;
+      updateHoverAppearance();
+    }
     if (typeof cfg.follow_pointer === "boolean") {
       followPointer = cfg.follow_pointer;
       if (!followPointer) following = undefined;
@@ -412,7 +441,26 @@ export function mount() {
 
   function updateFollowAppearance() {
     actor.classList.toggle("following-pointer", Boolean(following) && !pinching);
+    updateHoverAppearance();
   }
+
+  function updateHoverAppearance() {
+    stage.classList.toggle("hover-dimmed", shown && dimOnHover && hovered && !pinching && !following);
+  }
+
+  let hoverRevision = 0;
+  void listen<boolean>("pet://hover", ({ payload }) => {
+    hoverRevision++;
+    hovered = payload;
+    updateHoverAppearance();
+  }).then(async () => {
+    const revision = hoverRevision;
+    const current = await invoke<boolean>("pet_hovered");
+    if (revision === hoverRevision) {
+      hovered = current;
+      updateHoverAppearance();
+    }
+  }).catch((error) => console.warn("DeskPet hover state unavailable", error));
 
   listen<FollowMotion | null>("pet://following", ({ payload }) => {
     following = shown && followPointer ? (payload ?? undefined) : undefined;

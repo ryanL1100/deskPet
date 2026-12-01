@@ -1,4 +1,22 @@
-use tauri::AppHandle;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tauri::{AppHandle, Manager, State};
+
+#[derive(Default)]
+pub struct HoverState {
+    hovered: AtomicBool,
+    geometry_revision: AtomicUsize,
+}
+
+pub fn invalidate_hover(app: &AppHandle) {
+    if let Some(hover) = app.try_state::<HoverState>() {
+        hover.geometry_revision.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+pub fn pet_hovered(state: State<'_, HoverState>) -> bool {
+    state.hovered.load(Ordering::Relaxed)
+}
 
 #[cfg(target_os = "macos")]
 static FOLLOW_HOTKEY_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
@@ -64,6 +82,7 @@ mod macos {
     use serde::Serialize;
     use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewWindow};
 
+    use super::{HoverState, Ordering};
     use crate::AppState;
 
     const SAMPLE_INTERVAL: Duration = Duration::from_millis(32);
@@ -90,6 +109,7 @@ mod macos {
     }
     extern "C" {
         fn deskpet_is_pinching() -> bool;
+        fn deskpet_evade_pointer(view: *mut std::ffi::c_void) -> bool;
     }
 
     pub(super) fn keyboard_allowed() -> bool {
@@ -360,6 +380,28 @@ mod macos {
             && point.y >= bounds.origin.y && point.y < bounds.origin.y + bounds.size.height
     }
 
+    fn evade_pointer(window: &WebviewWindow) -> bool {
+        // Settle the native move on AppKit's main thread before advancing any follow trip.
+        let (send, receive) = std::sync::mpsc::channel();
+        let scheduled = window.with_webview(move |view| {
+            let _ = send.send(unsafe { deskpet_evade_pointer(view.inner()) });
+        });
+        scheduled.is_ok() && receive.recv().unwrap_or(false)
+    }
+
+    fn visible_bounds(window: &WebviewWindow) -> Option<CGRect> {
+        if !window.is_visible().ok()? {
+            return None;
+        }
+        let dpi = window.scale_factor().ok()?;
+        let origin = window.outer_position().ok()?.to_logical::<f64>(dpi);
+        let size = window.outer_size().ok()?.to_logical::<f64>(dpi);
+        Some(CGRect::new(
+            &CGPoint::new(origin.x, origin.y),
+            &core_graphics::display::CGSize::new(size.width, size.height),
+        ))
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -445,9 +487,16 @@ mod macos {
         let mut follow = Follow::default();
         let mut feedback_at = Instant::now();
         let mut smoothed_speed = 0.0;
+        let state = app.state::<AppState>();
+        let hover = app.state::<HoverState>();
+        let mut hover_bounds = None;
+        let mut bounds_revision = None;
 
         loop {
-            let follow_enabled = app.state::<AppState>().cfg.lock().unwrap().pet.follow_pointer;
+            let (follow_enabled, dim_enabled) = {
+                let cfg = state.cfg.lock().unwrap();
+                (cfg.pet.follow_pointer, cfg.pet.dim_on_hover)
+            };
             if last_access_check.map_or(true, |last: Instant| last.elapsed() >= Duration::from_secs(1)) {
                 last_access_check = Some(Instant::now());
                 if mouse.is_none() {
@@ -504,14 +553,19 @@ mod macos {
                         let _ = app.emit_to("pet", "pet://pointer", PointerFeedback { dx, dy, speed: smoothed_speed, buttons, scroll: 0 });
                         feedback_at = now;
                     }
-                    if !follow_enabled {
-                        follow.finish(&app, now);
-                        follow.landing.reset(point, now);
-                    } else if next_middle || unsafe {
+                    let busy = next_middle || unsafe {
                         deskpet_is_pinching()
                             || CGEventSourceButtonState(SESSION, 0)
                             || CGEventSourceButtonState(SESSION, 1)
-                    } {
+                    };
+                    let evaded = distance > 0.0 && !busy && evade_pointer(&window);
+                    if !follow_enabled || evaded {
+                        follow.finish(&app, now);
+                        follow.landing.reset(point, now);
+                        if evaded {
+                            bounds_revision = None;
+                        }
+                    } else if busy {
                         follow.finish(&app, now);
                         follow.landing.observe(point, now, true);
                     } else {
@@ -519,6 +573,21 @@ mod macos {
                     }
                 }
                 previous = Some((point, now));
+
+                let hovered = if dim_enabled && follow.trip.is_none() && !unsafe { deskpet_is_pinching() } {
+                    let revision = hover.geometry_revision.load(Ordering::Relaxed);
+                    if bounds_revision != Some(revision) {
+                        hover_bounds = visible_bounds(&window);
+                        bounds_revision = Some(revision);
+                    }
+                    hover_bounds.as_ref().is_some_and(|bounds| contains(bounds, point))
+                } else {
+                    bounds_revision = None;
+                    false
+                };
+                if hover.hovered.swap(hovered, Ordering::Relaxed) != hovered {
+                    let _ = app.emit_to("pet", "pet://hover", hovered);
+                }
             }
 
             let interval = follow.interval();
