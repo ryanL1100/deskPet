@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>DeskPet 需要蓝牙权限以连接你的 AirPods，读取电量、佩戴状态并监听从耳机上报的手势事件。</string>
+  <key>NSBluetoothPeripheralUsageDescription</key>
+  <string>DeskPet 需要蓝牙权限以连接你的 AirPods。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>DeskPet 需要控制播放器等应用来执行你配置的快捷动作。</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
