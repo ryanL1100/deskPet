@@ -24,7 +24,9 @@ open src-tauri/target/release/bundle/macos/DeskPet.app
 
 ## 替换宠物图片
 
-在 `public/pet/<角色 ID>/` 内替换同名透明 PNG。菜单栏和设置里可以选择 17 个角色。
+在 `public/pet/<角色 ID>/` 内替换同名透明 PNG。菜单栏和设置里可以选择 18 个角色。
+DeskPet 按系统本地日期轮换角色。手动选择会立即生效，当天重启也会保留该角色。
+再次启动或唤醒时，DeskPet 会按跨过的天数继续轮换。
 
 - `portrait.png` 用于外观选择页。
 - `follow/frames.png` 把透明跑姿帧按从左至右、从上至下排成一张图，第一帧是落地姿势。替换时保持原有网格和每帧的宽高。若修改尺寸、帧数或头顶气泡位置，对应数据在 `src/pet-follow-art.ts`。

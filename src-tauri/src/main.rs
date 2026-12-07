@@ -580,15 +580,18 @@ fn get_config(state: State<'_, AppState>) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, state: State<'_, AppState>, cfg: AppConfig) -> Result<(), String> {
+fn save_config(app: AppHandle, state: State<'_, AppState>, mut cfg: AppConfig) -> Result<(), String> {
     let want_autostart = cfg.launch_at_login;
-    let pet = cfg.pet.clone();
-    let changed = {
+    let (changed, pet) = {
         let mut current = state.cfg.lock().unwrap();
         let changed = want_autostart != current.launch_at_login;
+        // The settings window may have opened before the last automatic or tray switch.
+        cfg.pet.model = current.pet.model;
+        cfg.pet.last_rotation_date.clone_from(&current.pet.last_rotation_date);
+        let pet = cfg.pet.clone();
         cfg.save(&state.cfg_dir).map_err(|error| error.to_string())?;
         *current = cfg;
-        changed
+        (changed, pet)
     };
     if changed {
         apply_autostart(&app, want_autostart);
@@ -626,12 +629,36 @@ fn set_pet_model(app: AppHandle, model: PetModel) -> Result<(), String> {
         let mut cfg = state.cfg.lock().unwrap();
         let mut next = cfg.clone();
         next.pet.model = model;
+        next.pet.last_rotation_date = Some(chrono::Local::now().date_naive().to_string());
         next.save(&state.cfg_dir).map_err(|error| error.to_string())?;
         *cfg = next;
         cfg.pet.clone()
     };
     publish_pet_config(&app, &pet);
     Ok(())
+}
+
+fn rotate_pet(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let pet = {
+        let mut cfg = state.cfg.lock().unwrap();
+        let today = chrono::Local::now().date_naive();
+        let mut next = cfg.clone();
+        if !next.pet.rotate_for_date(today) {
+            return Ok(());
+        }
+        next.save(&state.cfg_dir).map_err(|error| error.to_string())?;
+        *cfg = next;
+        cfg.pet.clone()
+    };
+    publish_pet_config(app, &pet);
+    Ok(())
+}
+
+fn check_pet_rotation(app: &AppHandle) {
+    if let Err(error) = rotate_pet(app) {
+        log(app, "warn", "appearance", format!("每日宠物轮换保存失败：{error}"));
+    }
 }
 
 fn apply_autostart(app: &AppHandle, enable: bool) {
@@ -988,6 +1015,15 @@ fn main() {
 
             app.manage(input::HoverState::default());
             tray::build(&handle, &cfg.pet)?;
+            check_pet_rotation(&handle);
+            let rotation_app = handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(15));
+                let app = rotation_app.clone();
+                if rotation_app.run_on_main_thread(move || check_pet_rotation(&app)).is_err() {
+                    break;
+                }
+            });
             #[cfg(target_os = "macos")]
             install_pet_pinch(&handle);
             if show_on_launch {

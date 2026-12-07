@@ -16,6 +16,7 @@ const PAW_COLORS = {
   "sugar-glider": "#b28879", alpaca: "#b6a290", seal: "#9aa4b5",
   platypus: "#a07880", elephant: "#9aaac9", chameleon: "#789148",
   "snowy-owl": "#e7d8c9",
+  dormouse: "#c98962",
 } satisfies Record<PetModel, string>;
 
 const unitSphere = new THREE.SphereGeometry(1, 32, 24);
@@ -81,6 +82,7 @@ function seatModel(model: PetModel, assistant: boolean) {
   const color = material(PAW_COLORS[model]);
   const paws = [-1, 1].map((side) => oval(body, color, [side * 0.27, 0.44, 0.35], [0.15, 0.17, 0.18]));
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false }));
+  const artworkSize = new THREE.Vector2(1, 1);
   sprite.position.set(0, 0.95, -0.05);
   sprite.visible = false;
   body.add(sprite);
@@ -89,7 +91,7 @@ function seatModel(model: PetModel, assistant: boolean) {
     const image = texture.image as HTMLImageElement;
     const aspect = image.naturalWidth / image.naturalHeight;
     const width = Math.min(height * aspect, 1.90);
-    sprite.scale.set(width, width / aspect, 1);
+    artworkSize.set(width, width / aspect);
     sprite.material.map = texture;
     sprite.material.needsUpdate = true;
     sprite.visible = true;
@@ -114,13 +116,20 @@ function seatModel(model: PetModel, assistant: boolean) {
       oval(headphones, shell, [side * (sideX + 0.071), -0.04, -0.21], [0.075, 0.193, 0.156]);
       oval(headphones, trim, [side * (sideX + 0.141), -0.04, -0.21], [0.011, 0.067, 0.057]);
     }
+    if (model === "dormouse") {
+      headphones.scale.setScalar(0.62);
+      headphones.position.x = -0.28;
+    }
     head.add(headphones);
   }
   headphones.visible = false;
   body.traverse((node) => {
     if (node instanceof THREE.Mesh) node.castShadow = true;
   });
-  return { body, head, paws, model, sprite, sleeves, headphones };
+  // Seated artwork already includes the forelimbs. The rig paws only exist to aim at keys.
+  for (const paw of paws) paw.visible = false;
+  for (const sleeve of sleeves) sleeve.visible = false;
+  return { body, head, paws, model, sprite, artworkSize, sleeves, headphones };
 }
 
 export function createPetScene(width: number, height: number) {
@@ -185,32 +194,50 @@ export function createPetScene(width: number, height: number) {
     const phase = now + index * 1.8;
     const smooth = 1 - Math.exp(-dt * 12);
     const idle = index === 0 && state.canTakeBreak;
-    const teaAge = idle ? state.idleSeconds - 6 : -1;
-    const teaReach = ramp(teaAge / 0.75) * ramp((4.7 - teaAge) / 0.65);
+    // A 22s office loop so a quiet pet keeps stretching, reading, sipping, and fidgeting.
+    const cycle = idle ? state.idleSeconds % 22 : -1;
+    const beat = (start: number, enter: number, hold: number, leave: number) => {
+      const age = cycle - start;
+      return ramp(age / enter) * ramp((hold - age) / leave);
+    };
+    const stretch = beat(1.2, 0.45, 2.6, 0.45);
+    const reading = beat(4.2, 0.4, 2.5, 0.4);
+    const teaAge = cycle - 7.4;
+    const teaReach = beat(7.4, 0.75, 4.7, 0.65);
     const teaLift = ramp((teaAge - 0.85) / 0.95) * ramp((4.05 - teaAge) / 0.9);
     const sipping = ramp((teaAge - 1.7) / 0.38) * ramp((3.3 - teaAge) / 0.35);
-    const musicAge = idle ? state.idleSeconds - 12 : -1;
-    const music = ramp(musicAge / 0.45) * ramp((14 - musicAge) / 0.5);
+    const chin = beat(12.6, 0.35, 2.4, 0.4);
+    const music = beat(15.4, 0.45, 3.2, 0.5);
+    const lookAround = beat(19.0, 0.42, 2.3, 0.45);
+    const glance = lookAround * Math.sin((cycle - 19.0) * 3.8);
     rig.headphones.visible = music > 0;
     rig.headphones.position.y = (1 - music) * 0.22;
     const celebration = state.mood === "celebrate" ? Math.sin(phase * 8) * 0.09 : 0;
-    const shoulderTurn = index === 1 ? -0.19 : move * 0.095 - teaReach * 1.18;
-    const seatX = index === 1 ? -1.59 : -0.39 + move * 0.67 + teaReach * 0.64;
-    const seatZ = index === 1 ? 0.50 : 0.62 - move * 0.20;
+    const shoulderTurn = index === 1 ? -0.19 : move * 0.095 - teaReach * 1.18 + reading * 0.16 + glance * 0.24;
+    const seatX = index === 1 ? -1.59 : -0.39 + move * 0.67 + teaReach * 0.64 + reading * 0.08 + glance * 0.10;
+    const seatZ = index === 1 ? 0.50 : 0.62 - move * 0.20 - reading * 0.06;
     rig.body.position.x = THREE.MathUtils.lerp(rig.body.position.x, seatX, smooth);
     rig.body.position.z = THREE.MathUtils.lerp(rig.body.position.z, seatZ, smooth);
     rig.body.rotation.y = THREE.MathUtils.lerp(rig.body.rotation.y, rigHeading + shoulderTurn, smooth);
-    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, asleep ? -0.10 : 0.055 + move * 0.07, smooth);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x,
+      asleep ? -0.10 : 0.055 + move * 0.07 + stretch * 0.16 + reading * 0.05, smooth);
     rig.head.rotation.x = THREE.MathUtils.lerp(rig.head.rotation.x,
       asleep && !teaReach && !music ? 0.34 : 0.04 + (working ? 0.07 : 0) - sipping * 0.16
+        - stretch * 0.22 + reading * 0.12 + chin * 0.18
         + Math.sin(phase * 2.4) * 0.026 + music * Math.sin(phase * 8.8) * 0.10, smooth);
     rig.head.rotation.y = THREE.MathUtils.lerp(rig.head.rotation.y,
-      (asleep ? 0.01 : state.facing * 0.09 + move * 0.10) + celebration, smooth);
+      (asleep ? 0.01 : state.facing * 0.09 + move * 0.10 + reading * Math.sin(phase * 0.7) * 0.18) + celebration, smooth);
     rig.head.rotation.z = THREE.MathUtils.lerp(rig.head.rotation.z,
-      asleep && !music ? 0.10 : -0.03 + celebration + Math.sin(phase * 1.55) * (0.028 + music * 0.085), smooth);
-    rig.sprite.material.rotation = rig.head.rotation.z + (asleep ? 0.07 : 0);
-    const artworkY = 0.95 - (asleep ? 0.08 : 0) + Math.sin(phase * 2.1) * 0.018;
-    rig.sprite.position.set(0, artworkY, -0.05);
+      asleep && !music ? 0.10 : -0.03 + celebration + chin * 0.16
+        + Math.sin(phase * 1.55) * (0.028 + music * 0.085 + stretch * 0.04), smooth);
+    // The seated artwork is a billboard. Animate it directly so these poses are visible.
+    const breath = Math.sin(phase * (asleep ? 1.45 : 2.1));
+    const sway = asleep ? 0.035 + breath * 0.018 : reading * 0.10 + glance * 0.12 - stretch * 0.08;
+    const lift = asleep ? -0.10 : stretch * 0.16 - reading * 0.06 - chin * 0.04 + music * Math.sin(phase * 8.8) * 0.035;
+    const height = asleep ? 0.95 + breath * 0.012 : 1 + stretch * 0.07 - reading * 0.025;
+    rig.sprite.material.rotation = THREE.MathUtils.lerp(rig.sprite.material.rotation, rig.head.rotation.z + sway, smooth);
+    rig.sprite.scale.set(rig.artworkSize.x, rig.artworkSize.y * height, 1);
+    rig.sprite.position.set(glance * 0.13, 0.95 + lift + breath * 0.018, -0.05);
     if (capybara) {
       // Shift the flat artwork behind the backrest along the orthographic view ray.
       rig.body.localToWorld(rig.sprite.position).addScaledVector(viewDirection, 0.42);
@@ -258,6 +285,18 @@ export function createPetScene(width: number, height: number) {
           target.lerp(joint, move);
         }
         if (hand === 1 && teaReach > 0) target.lerp(cupGrip, teaReach);
+        if (stretch > 0) {
+          joint.set(restPaws[hand].x * 0.72, 1.18, 0.18);
+          target.lerp(joint, stretch);
+        }
+        if (hand === 1 && chin > 0) {
+          joint.set(0.18, 1.05, 0.42);
+          target.lerp(joint, chin);
+        }
+        if (hand === 0 && reading > 0) {
+          joint.set(-0.12, 0.92, 0.72);
+          target.lerp(joint, reading * 0.55);
+        }
       }
       paw.position.lerp(target, smooth);
       paw.rotation.x = -0.67;

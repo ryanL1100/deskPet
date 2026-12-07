@@ -4,6 +4,7 @@
 //! 每套档案是一组 `Binding`（触发器 → Mac 动作）。
 //! 落在 `~/Library/Application Support/com.liangyongqiang.deskpet/config.json`。
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,8 @@ pub struct Profile {
 pub struct PetConfig {
     #[serde(default)]
     pub model: PetModel,
+    #[serde(default)]
+    pub last_rotation_date: Option<String>,
     pub always_on_top: bool,
     pub scale: f32,
     /// 每秒游走像素上限
@@ -67,6 +70,7 @@ impl Default for PetConfig {
     fn default() -> Self {
         Self {
             model: PetModel::default(),
+            last_rotation_date: None,
             always_on_top: true,
             scale: 1.0,
             wander_speed: 42.0,
@@ -77,9 +81,28 @@ impl Default for PetConfig {
     }
 }
 
+impl PetConfig {
+    pub fn rotate_for_date(&mut self, today: NaiveDate) -> bool {
+        if let Some(previous) = self.last_rotation_date.as_deref()
+            .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+        {
+            let days = today.signed_duration_since(previous).num_days();
+            if days <= 0 {
+                return false;
+            }
+            let models = PetModel::ALL;
+            let index = models.iter().position(|model| *model == self.model).unwrap_or(0);
+            self.model = models[(index + days as usize) % models.len()];
+        }
+        self.last_rotation_date = Some(today.to_string());
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::PetConfig;
+    use super::{PetConfig, PetModel};
+    use chrono::NaiveDate;
 
     #[test]
     fn older_pet_configs_ignore_click_through_and_enable_hover_dimming() {
@@ -87,11 +110,33 @@ mod tests {
         let fields = value.as_object_mut().unwrap();
         fields.insert("click_through".to_owned(), true.into());
         fields.remove("dim_on_hover");
+        fields.remove("last_rotation_date");
         fields.insert("follow_pointer".to_owned(), true.into());
         let pet: PetConfig = serde_json::from_value(value).unwrap();
         assert!(serde_json::to_value(&pet).unwrap().get("click_through").is_none());
         assert!(pet.dim_on_hover);
         assert!(pet.follow_pointer);
+        assert!(pet.last_rotation_date.is_none());
+    }
+
+    #[test]
+    fn rotation_keeps_the_first_day_and_survives_restart() {
+        let date = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        let mut pet = PetConfig { model: PetModel::Dormouse, ..PetConfig::default() };
+        assert!(pet.rotate_for_date(date(7)));
+        assert_eq!(pet.model, PetModel::Dormouse);
+
+        let mut pet: PetConfig = serde_json::from_value(serde_json::to_value(&pet).unwrap()).unwrap();
+        assert!(!pet.rotate_for_date(date(7)));
+        assert!(pet.rotate_for_date(date(8)));
+        assert_eq!(pet.model, PetModel::BlackCat);
+
+        pet.model = PetModel::RedPanda;
+        assert!(!pet.rotate_for_date(date(7)));
+        assert!(!pet.rotate_for_date(date(8)));
+        assert_eq!(pet.model, PetModel::RedPanda);
+        assert!(pet.rotate_for_date(date(10)));
+        assert_eq!(pet.model, PetModel::SeaOtter);
     }
 }
 
@@ -116,15 +161,16 @@ pub enum PetModel {
     Elephant,
     Chameleon,
     SnowyOwl,
+    Dormouse,
 }
 
 impl PetModel {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::BlackCat, Self::Shiba, Self::LopRabbit, Self::RedPanda,
         Self::Capybara, Self::SeaOtter, Self::Penguin,
         Self::Fox, Self::SnowLeopard, Self::Hedgehog, Self::SugarGlider,
         Self::Alpaca, Self::Seal, Self::Platypus, Self::Elephant,
-        Self::Chameleon, Self::SnowyOwl,
+        Self::Chameleon, Self::SnowyOwl, Self::Dormouse,
     ];
 
     pub fn id(self) -> &'static str {
@@ -146,6 +192,7 @@ impl PetModel {
             Self::Elephant => "elephant",
             Self::Chameleon => "chameleon",
             Self::SnowyOwl => "snowy-owl",
+            Self::Dormouse => "dormouse",
         }
     }
 
@@ -168,6 +215,7 @@ impl PetModel {
             Self::Elephant => "小象",
             Self::Chameleon => "变色龙",
             Self::SnowyOwl => "雪鸮",
+            Self::Dormouse => "山眠",
         }
     }
 }

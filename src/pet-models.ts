@@ -16,6 +16,7 @@ const names = {
   elephant: "小象",
   chameleon: "变色龙",
   "snowy-owl": "雪鸮",
+  dormouse: "山眠",
 } as const;
 
 export type PetModel = keyof typeof names;
