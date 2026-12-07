@@ -23,17 +23,10 @@
   height: 218px;
   will-change: transform;
   pointer-events: none;
-  scale: 1;
-  transform-origin: center bottom;
-  transition: scale 1s cubic-bezier(0.22, 0.61, 0.36, 1);
   visibility: hidden;
 }
 
 .pet-actor.rendering-3d { visibility: visible; }
-.pet-actor.following-pointer {
-  scale: 0.68;
-  transition-duration: 240ms;
-}
 
 .pet-3d {
   position: absolute;

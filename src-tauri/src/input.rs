@@ -558,7 +558,10 @@ mod macos {
                             || CGEventSourceButtonState(SESSION, 0)
                             || CGEventSourceButtonState(SESSION, 1)
                     };
-                    let evaded = distance > 0.0 && !busy && evade_pointer(&window);
+                    // A follow trip already owns the window position. As it passes under
+                    // the cursor, even small cursor movements must not trigger evasion.
+                    let evaded = distance > 0.0 && !busy && follow.trip.is_none()
+                        && evade_pointer(&window);
                     if !follow_enabled || evaded {
                         follow.finish(&app, now);
                         follow.landing.reset(point, now);

@@ -102,14 +102,14 @@ export function mount() {
     switch (update.phase) {
       case "start":
         pinching = true;
-        updateFollowAppearance();
+        updateHoverAppearance();
         break;
       case "preview":
         if (pinching) preview = update;
         break;
       case "end":
         pinching = false;
-        updateFollowAppearance();
+        updateHoverAppearance();
         preview = undefined;
         setStage(update.scale);
         scene?.setResolution(stageScale);
@@ -138,7 +138,7 @@ export function mount() {
     if (!shown) {
       following = undefined;
       scene?.resetFollow();
-      updateFollowAppearance();
+      updateHoverAppearance();
     }
     if (!visible) return;
     lastDraw = -Infinity;
@@ -290,6 +290,7 @@ export function mount() {
       if (maxX <= minX || maxY <= minY) return;
       const x = minX + Math.random() * (maxX - minX);
       const y = minY + Math.random() * (maxY - minY);
+      if (followPointer || pinching || !shown) return;
       await win.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
     } catch {
       /* 无显示器信息时保持原位 */
@@ -434,14 +435,9 @@ export function mount() {
     if (typeof cfg.follow_pointer === "boolean") {
       followPointer = cfg.follow_pointer;
       if (!followPointer) following = undefined;
-      updateFollowAppearance();
+      updateHoverAppearance();
     }
     if (isPetModel(cfg.model) && cfg.model !== model) setModel(cfg.model);
-  }
-
-  function updateFollowAppearance() {
-    actor.classList.toggle("following-pointer", Boolean(following) && !pinching);
-    updateHoverAppearance();
   }
 
   function updateHoverAppearance() {
@@ -468,7 +464,7 @@ export function mount() {
       for (const bubble of keyPopups.values()) bubble.remove();
       keyPopups.clear();
     }
-    updateFollowAppearance();
+    updateHoverAppearance();
   }).catch((error) => console.warn("DeskPet follow state unavailable", error));
 
   listen<PetSettings>("pet://config", ({ payload }) => updateConfig(payload)).catch(() => {});

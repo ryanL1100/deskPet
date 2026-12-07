@@ -6,6 +6,8 @@ type Anchor = { x: number; y: number };
 type Atlas = { image: HTMLImageElement; art: Art; ready: boolean };
 type Motion = { left: boolean; speed: number };
 
+const RUN_SCALE = 0.68;
+
 const tricks = [
   { kind: "roll", seconds: 0.66 },
   { kind: "blink", seconds: 0.50 },
@@ -75,12 +77,12 @@ export function createPetFollow(width: number, height: number) {
 
   function paint(atlas: Atlas, frame: number, visible: number, now: number, squash = 1) {
     const { art, image } = atlas;
-    const fit = Math.min(174 / art.width, 145 / art.height);
+    const fit = Math.min(174 / art.width, 145 / art.height) * RUN_SCALE;
     const direction = left ? -1 : 1;
     const progress = trick ? Math.min(1, (now - trickStarted) / trick.seconds) : 0;
     const peak = Math.sin(Math.PI * progress);
     let x = width / 2;
-    let y = height - 37 + (art.height / 2 - art.floor) * fit;
+    let y = height - 37 * RUN_SCALE + (art.height / 2 - art.floor) * fit;
     let angle = 0;
     let stretch = 1;
     let alpha = 1;
