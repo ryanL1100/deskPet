@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { createWorkstation } from "./workstation";
+import { createWorkstation, type DeskProp } from "./workstation";
 import { petAsset, type PetModel } from "./pet-models";
 import { createPetFollow } from "./pet-follow";
 
@@ -36,21 +36,21 @@ function oval(parent: THREE.Object3D, color: Material, position: Point, size: Po
   return mesh;
 }
 
-function curve(parent: THREE.Object3D, color: Material, points: Point[], radius: number) {
-  const path = new THREE.CatmullRomCurve3(points.map((point) => new THREE.Vector3(...point)));
-  const strand = new THREE.Mesh(new THREE.TubeGeometry(path, 24, radius, 8, false), color);
-  parent.add(strand);
-  return strand;
-}
-
 type PetPose = {
   mood: PetMood;
   busy: boolean;
   facing: number;
   tracking?: { left: boolean; speed: number };
+  followEnabled?: boolean;
   idleSeconds: number;
   canTakeBreak: boolean;
 };
+
+const manualTimings = {
+  kettle: { start: 12.9, duration: 4.4 },
+  cup: { start: 17.8, duration: 4.7 },
+  snack: { start: 23.1, duration: 5.3 },
+} satisfies Record<Exclude<DeskProp, "lamp">, { start: number; duration: number }>;
 
 const rigHeading = Math.PI - 0.19;
 const restPaws = [
@@ -82,6 +82,15 @@ function seatModel(model: PetModel, assistant: boolean) {
   const color = material(PAW_COLORS[model]);
   const paws = [-1, 1].map((side) => oval(body, color, [side * 0.27, 0.44, 0.35], [0.15, 0.17, 0.18]));
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, toneMapped: false }));
+  // Let the chair hide the lower artwork while keeping heads in front of the desk.
+  sprite.material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <logdepthbuf_fragment>", `
+      #include <logdepthbuf_fragment>
+      #ifdef USE_MAP
+        gl_FragDepth = clamp(gl_FragCoord.z + (1.0 - smoothstep(0.32, 0.45, vMapUv.y)) * 0.020, 0.0, 1.0);
+      #endif
+    `);
+  };
   const artworkSize = new THREE.Vector2(1, 1);
   sprite.position.set(0, 0.95, -0.05);
   sprite.visible = false;
@@ -101,39 +110,21 @@ function seatModel(model: PetModel, assistant: boolean) {
   body.scale.setScalar(assistant ? 0.70 : 0.92);
   const sleeveSize: Point = model === "capybara" ? [0.079, 0.36, 0.089] : [0.11, 0.36, 0.12];
   const sleeves = paws.map((paw) => oval(body, paw.material, [0, 0, 0], sleeveSize));
-  const headphones = new THREE.Group();
-  if (!assistant) {
-    const band = material("#302f43");
-    const shell = material("#688a85", 0.42);
-    const trim = material("#d7b485", 0.41);
-    const sideX = model === "lop-rabbit" ? 0.83 : 0.78;
-    curve(headphones, band, [
-      [-sideX, 0.06, -0.24], [-0.61, 0.52, -0.31], [0, 0.68, -0.32],
-      [0.61, 0.52, -0.31], [sideX, 0.06, -0.24],
-    ], 0.057);
-    for (const side of [-1, 1]) {
-      oval(headphones, band, [side * sideX, -0.04, -0.21], [0.105, 0.217, 0.172]);
-      oval(headphones, shell, [side * (sideX + 0.071), -0.04, -0.21], [0.075, 0.193, 0.156]);
-      oval(headphones, trim, [side * (sideX + 0.141), -0.04, -0.21], [0.011, 0.067, 0.057]);
-    }
-    if (model === "dormouse") {
-      headphones.scale.setScalar(0.62);
-      headphones.position.x = -0.28;
-    }
-    head.add(headphones);
-  }
-  headphones.visible = false;
   body.traverse((node) => {
     if (node instanceof THREE.Mesh) node.castShadow = true;
   });
   // Seated artwork already includes the forelimbs. The rig paws only exist to aim at keys.
   for (const paw of paws) paw.visible = false;
   for (const sleeve of sleeves) sleeve.visible = false;
-  return { body, head, paws, model, sprite, artworkSize, sleeves, headphones };
+  return { body, head, paws, model, sprite, artworkSize, sleeves };
 }
 
 export function createPetScene(width: number, height: number) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+  const settledCanvas = document.createElement("canvas");
+  const settledContext = settledCanvas.getContext("2d");
+  settledCanvas.className = "pet-settled-frame";
+  settledCanvas.hidden = true;
   const follow = createPetFollow(width, height);
   renderer.setSize(width, height);
   renderer.setClearColor(0x000000, 0);
@@ -149,7 +140,6 @@ export function createPetScene(width: number, height: number) {
   camera.position.set(3.65, 7.84, 8.25);
   camera.lookAt(0.02, 0.91, -0.17);
   camera.updateMatrixWorld();
-  const viewDirection = camera.getWorldDirection(new THREE.Vector3());
   scene.add(new THREE.HemisphereLight(0xfff2e1, 0x8b90a9, 1.68));
   const key = new THREE.DirectionalLight(0xffe0bf, 2.35);
   key.position.set(-3.75, 6.4, 4.6);
@@ -165,12 +155,34 @@ export function createPetScene(width: number, height: number) {
   scene.add(rim);
 
   const desk = createWorkstation(scene);
+  const noteArt = document.createElement("canvas");
+  noteArt.width = noteArt.height = 96;
+  const noteInk = noteArt.getContext("2d")!;
+  noteInk.font = "bold 72px sans-serif";
+  noteInk.textAlign = "center";
+  noteInk.fillStyle = "#f0c47c";
+  noteInk.fillText("♪", 48, 74);
+  const noteMap = new THREE.CanvasTexture(noteArt);
+  noteMap.colorSpace = THREE.SRGBColorSpace;
+  const note = new THREE.Sprite(new THREE.SpriteMaterial({ map: noteMap, transparent: true, depthWrite: false, toneMapped: false }));
+  note.scale.setScalar(0.34);
+  note.visible = false;
+  scene.add(note);
   const models = new Map<PetModel, ReturnType<typeof seatModel>[]>();
   const presses: Array<{ point: THREE.Vector3; time: number } | undefined> = [undefined, undefined];
   let mouseAction: { point: THREE.Vector3; time: number } | undefined;
   let current: ReturnType<typeof seatModel>[] = [];
   let selected: PetModel | undefined;
   let previousTime = 0;
+  let busySince: number | undefined;
+  let lastDeskInput = -Infinity;
+  let stillSince: number | undefined;
+  let settledPose: { model: PetModel; asleep: boolean } | undefined;
+  let powered = true;
+  let lampSwitched = false;
+  let lampLevel = 0;
+  let manualAction: { prop: Exclude<DeskProp, "lamp">; started: number } | undefined;
+  let cupFill = 1;
   const target = new THREE.Vector3();
   const shoulder = new THREE.Vector3();
   const joint = new THREE.Vector3();
@@ -181,78 +193,115 @@ export function createPetScene(width: number, height: number) {
   const ease = (value: number) => value * value * (3 - 2 * value);
   const ramp = (value: number) => ease(THREE.MathUtils.clamp(value, 0, 1));
 
+  function useLiveCanvas(opacity: number) {
+    if (!settledCanvas.hidden) settledCanvas.hidden = true;
+    const value = String(opacity);
+    if (renderer.domElement.style.opacity !== value) renderer.domElement.style.opacity = value;
+  }
+
+  function captureSettledPose(model: PetModel, asleep: boolean) {
+    if (!settledContext) return;
+    const source = renderer.domElement;
+    if (settledCanvas.width !== source.width || settledCanvas.height !== source.height) {
+      settledCanvas.width = source.width;
+      settledCanvas.height = source.height;
+    }
+    settledContext.clearRect(0, 0, source.width, source.height);
+    settledContext.drawImage(source, 0, 0);
+    settledPose = { model, asleep };
+    settledCanvas.hidden = false;
+    renderer.domElement.style.opacity = "0";
+  }
+
   function reach(age: number, duration: number) {
     if (age <= 0 || age >= duration) return 0;
     return ease(Math.min(age / 0.085, (duration - age) / 0.17, 1));
   }
 
-  function animate(rig: ReturnType<typeof seatModel>, index: number, now: number, dt: number, state: PetPose) {
+  function animate(rig: ReturnType<typeof seatModel>, index: number, now: number, dt: number, state: PetPose, fightAge: number) {
     const asleep = state.mood === "sleep";
     const capybara = rig.model === "capybara";
     const working = state.busy || state.mood === "active";
+    const focused = state.busy || (working && !state.followEnabled && !state.canTakeBreak);
     const move = index === 0 && mouseAction ? reach(now - mouseAction.time, 0.51) : 0;
     const phase = now + index * 1.8;
     const smooth = 1 - Math.exp(-dt * 12);
-    const idle = index === 0 && state.canTakeBreak;
-    // A 22s office loop so a quiet pet keeps stretching, reading, sipping, and fidgeting.
-    const cycle = idle ? state.idleSeconds % 22 : -1;
-    const beat = (start: number, enter: number, hold: number, leave: number) => {
+    const idle = index === 0 && state.canTakeBreak && !state.followEnabled;
+    const manual = index === 0 ? manualAction : undefined;
+    const cycle = manual ? manualTimings[manual.prop].start + now - manual.started : idle ? state.idleSeconds - 3 : -1;
+    const beat = (start: number, enter: number, duration: number, leave: number) => {
       const age = cycle - start;
-      return ramp(age / enter) * ramp((hold - age) / leave);
+      return ramp(age / enter) * ramp((duration - age) / leave);
     };
     const stretch = beat(1.2, 0.45, 2.6, 0.45);
     const reading = beat(4.2, 0.4, 2.5, 0.4);
-    const teaAge = cycle - 7.4;
-    const teaReach = beat(7.4, 0.75, 4.7, 0.65);
+    const switchLamp = beat(6.9, 0.4, 1.6, 0.45);
+    const lamp = powered ? (lampSwitched ? 1 : beat(7.55, 0.35, 23, 1.15)) : 0;
+    const boil = beat(8.3, 0.65, 9.2, 1.2);
+    const pour = beat(12.9, 0.75, 4.4, 0.8);
+    const teaAge = cycle - 17.8;
+    const teaReach = beat(17.8, 0.75, 4.7, 0.65);
     const teaLift = ramp((teaAge - 0.85) / 0.95) * ramp((4.05 - teaAge) / 0.9);
     const sipping = ramp((teaAge - 1.7) / 0.38) * ramp((3.3 - teaAge) / 0.35);
-    const chin = beat(12.6, 0.35, 2.4, 0.4);
-    const music = beat(15.4, 0.45, 3.2, 0.5);
-    const lookAround = beat(19.0, 0.42, 2.3, 0.45);
-    const glance = lookAround * Math.sin((cycle - 19.0) * 3.8);
-    rig.headphones.visible = music > 0;
-    rig.headphones.position.y = (1 - music) * 0.22;
+    const snack = manual && manual.prop !== "snack" ? 0 : beat(23.1, 0.55, 5.3, 0.7);
+    const bite = snack > 0 ? ramp((cycle - 24.1) / 1.65) * ramp((28.4 - cycle) / 0.42) : 0;
+    const chin = beat(28.8, 0.35, 1.5, 0.35);
+    const music = beat(30.6, 0.45, 3.2, 0.5);
+    const lookAround = beat(34.5, 0.42, 2.3, 0.45);
+    const glance = lookAround * Math.sin((cycle - 34.5) * 3.8);
+    const approach = ramp(fightAge / 0.42) * ramp((0.78 - fightAge) / 0.26);
+    const recoil = ramp((fightAge - 0.52) / 0.17) * ramp((1.40 - fightAge) / 0.60);
+    const clash = (0.27 * approach - 0.20 * recoil) * (index === 0 ? -1 : 1);
+    const reachDesk = Math.max(teaReach, snack * 0.65, pour * 0.54, switchLamp * 0.52, boil * 0.19);
     const celebration = state.mood === "celebrate" ? Math.sin(phase * 8) * 0.09 : 0;
-    const shoulderTurn = index === 1 ? -0.19 : move * 0.095 - teaReach * 1.18 + reading * 0.16 + glance * 0.24;
-    const seatX = index === 1 ? -1.59 : -0.39 + move * 0.67 + teaReach * 0.64 + reading * 0.08 + glance * 0.10;
+    const shoulderTurn = (index === 1 ? -0.19 : move * 0.095 - reachDesk * 1.18 + reading * 0.16 + glance * 0.24) + clash * 1.8;
+    const seatX = (index === 1 ? -1.59 : -0.39 + move * 0.67 + reachDesk * 0.64 + reading * 0.08 + glance * 0.10) + clash;
     const seatZ = index === 1 ? 0.50 : 0.62 - move * 0.20 - reading * 0.06;
     rig.body.position.x = THREE.MathUtils.lerp(rig.body.position.x, seatX, smooth);
     rig.body.position.z = THREE.MathUtils.lerp(rig.body.position.z, seatZ, smooth);
     rig.body.rotation.y = THREE.MathUtils.lerp(rig.body.rotation.y, rigHeading + shoulderTurn, smooth);
     rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x,
-      asleep ? -0.10 : 0.055 + move * 0.07 + stretch * 0.16 + reading * 0.05, smooth);
+      asleep ? -0.10 : 0.055 + move * 0.07 + stretch * 0.16 + reading * 0.05 + (focused ? 0.07 : 0), smooth);
     rig.head.rotation.x = THREE.MathUtils.lerp(rig.head.rotation.x,
       asleep && !teaReach && !music ? 0.34 : 0.04 + (working ? 0.07 : 0) - sipping * 0.16
         - stretch * 0.22 + reading * 0.12 + chin * 0.18
-        + Math.sin(phase * 2.4) * 0.026 + music * Math.sin(phase * 8.8) * 0.10, smooth);
+        + music * Math.sin(phase * 8.8) * 0.10, smooth);
     rig.head.rotation.y = THREE.MathUtils.lerp(rig.head.rotation.y,
       (asleep ? 0.01 : state.facing * 0.09 + move * 0.10 + reading * Math.sin(phase * 0.7) * 0.18) + celebration, smooth);
     rig.head.rotation.z = THREE.MathUtils.lerp(rig.head.rotation.z,
-      asleep && !music ? 0.10 : -0.03 + celebration + chin * 0.16
-        + Math.sin(phase * 1.55) * (0.028 + music * 0.085 + stretch * 0.04), smooth);
+      asleep && !music ? 0.10 : -0.03 + celebration + chin * 0.16 + clash * 1.15 - (focused ? 0.08 : 0)
+        + Math.sin(phase * 1.55) * music * 0.085, smooth);
     // The seated artwork is a billboard. Animate it directly so these poses are visible.
-    const breath = Math.sin(phase * (asleep ? 1.45 : 2.1));
-    const sway = asleep ? 0.035 + breath * 0.018 : reading * 0.10 + glance * 0.12 - stretch * 0.08;
+    const sway = asleep ? 0.035 : reading * 0.10 + glance * 0.12 - stretch * 0.08;
     const lift = asleep ? -0.10 : stretch * 0.16 - reading * 0.06 - chin * 0.04 + music * Math.sin(phase * 8.8) * 0.035;
-    const height = asleep ? 0.95 + breath * 0.012 : 1 + stretch * 0.07 - reading * 0.025;
+    const height = asleep ? 0.95 : 1 + stretch * 0.07 - reading * 0.025;
     rig.sprite.material.rotation = THREE.MathUtils.lerp(rig.sprite.material.rotation, rig.head.rotation.z + sway, smooth);
     rig.sprite.scale.set(rig.artworkSize.x, rig.artworkSize.y * height, 1);
-    rig.sprite.position.set(glance * 0.13, 0.95 + lift + breath * 0.018, -0.05);
-    if (capybara) {
-      // Shift the flat artwork behind the backrest along the orthographic view ray.
-      rig.body.localToWorld(rig.sprite.position).addScaledVector(viewDirection, 0.42);
-      rig.body.worldToLocal(rig.sprite.position);
-    }
+    rig.sprite.position.set(glance * 0.13, 0.95 + lift, -0.05);
     const chair = desk.chairs[index];
     chair.position.x = rig.body.position.x;
     chair.position.z = rig.body.position.z + 0.04;
     chair.rotation.y = rig.body.rotation.y;
     rig.body.updateMatrixWorld(true);
     if (index === 0) {
+      note.visible = music > 0;
+      if (note.visible) {
+        const rise = ((cycle - 30.6) * 0.85) % 1;
+        note.position.set(rig.body.position.x + 0.45, 2.24 + rise * 0.33, rig.body.position.z);
+        note.material.opacity = music * (1 - rise);
+      }
       cupLift = THREE.MathUtils.lerp(cupLift, teaLift, 1 - Math.exp(-dt * 14));
       if (cupLift < 0.002) cupLift = 0;
       sipPoint.set(0, -0.30, 0.68);
       rig.head.localToWorld(sipPoint);
+      const impact = ramp((fightAge - 0.40) / 0.13) * ramp((0.83 - fightAge) / 0.19);
+      let fill = cupFill;
+      if ((!manual || manual.prop === "kettle") && cycle >= 12.9 && cycle < 26) {
+        fill = THREE.MathUtils.lerp(cupFill, 1, ramp((cycle - 13.65) / 2.55));
+      }
+      if ((!manual || manual.prop === "cup") && cycle >= 19.5 && cycle < 26) fill *= 1 - ramp((cycle - 19.5) / 1.6);
+      lampLevel = THREE.MathUtils.lerp(lampLevel, lamp, smooth);
+      desk.updateBreak(now, lampLevel, boil, pour, fill, bite, sipPoint, impact);
       desk.teaCup.position.copy(desk.cupRest).lerp(sipPoint, cupLift);
       desk.teaCup.position.y += Math.sin(Math.PI * cupLift) * 0.28;
       desk.teaCup.rotation.set(-sipping * 0.40, 0, -sipping * 0.12);
@@ -315,37 +364,83 @@ export function createPetScene(width: number, height: number) {
   return {
     canvas: renderer.domElement,
     followCanvas: follow.canvas,
+    settledCanvas,
     prepareModel: follow.prepare,
-    resetFollow: follow.reset,
+    resetFollow() {
+      follow.reset();
+      settledPose = undefined;
+      stillSince = undefined;
+      useLiveCanvas(1);
+    },
     runningKeyAnchor: () => follow.anchor,
     setResolution(scale: number) {
       const pixelRatio = Math.min(Math.ceil((window.devicePixelRatio || 1) * scale * 16) / 16, 6);
       follow.setResolution(pixelRatio);
       if (renderer.getPixelRatio() === pixelRatio) return false;
       renderer.setPixelRatio(pixelRatio);
+      settledPose = undefined;
       return true;
     },
     keyboard(code: number, time: number) {
+      if (!powered) return;
       const anchor = follow.anchor;
       const key = desk.keyboard(code, anchor ? undefined : time);
       if (!key) return;
       if (anchor) return { ...anchor, label: key.label, running: true };
+      lastDeskInput = time;
       const hand = key.target.x >= 0.01 ? 0 : 1;
       presses[hand] = { point: key.target, time };
       const point = key.target.clone().project(camera);
       return { x: (point.x + 1) * width / 2, y: (1 - point.y) * height / 2, label: key.label, running: false };
     },
     pointer(buttons: number, scroll: number, time: number) {
+      if (!powered) return;
       desk.pointer(buttons, scroll, time);
-      if (buttons || scroll) mouseAction = { point: desk.mouseTarget(buttons), time };
+      if (buttons || scroll) {
+        lastDeskInput = time;
+        mouseAction = { point: desk.mouseTarget(buttons), time };
+      }
     },
     hit(x: number, y: number) {
       if (follow.anchor) return;
       return desk.hit(x, y, camera);
     },
+    interact(prop: DeskProp, now: number) {
+      if (manualAction) return;
+      if (prop === "lamp") {
+        powered = !powered;
+        lampSwitched = true;
+        settledPose = undefined;
+        stillSince = undefined;
+        if (!powered) {
+          follow.reset();
+          mouseAction = undefined;
+          presses.fill(undefined);
+          cupLift = 0;
+          lampLevel = 0;
+        }
+        return powered;
+      }
+      if (!powered || (prop === "cup" && cupFill === 0)) return;
+      lastDeskInput = now;
+      manualAction = { prop, started: now };
+    },
     draw(model: PetModel, now: number, state: PetPose) {
       const deskOpacity = follow.draw(model, now, state.tracking);
-      renderer.domElement.style.opacity = String(deskOpacity);
+      if (manualAction && now - manualAction.started >= manualTimings[manualAction.prop].duration) {
+        if (manualAction.prop === "kettle") cupFill = 1;
+        if (manualAction.prop === "cup") cupFill = 0;
+        manualAction = undefined;
+      }
+      const asleep = state.mood === "sleep";
+      const canSettle = (!powered || state.followEnabled) && deskOpacity === 1 && !state.busy && !manualAction
+        && state.mood !== "panic" && state.mood !== "celebrate" && now - lastDeskInput >= 0.65;
+      if (canSettle && settledPose?.model === model && settledPose.asleep === asleep) return true;
+      if (!canSettle || settledPose) {
+        settledPose = undefined;
+        stillSince = undefined;
+      }
+      useLiveCanvas(deskOpacity);
       if (deskOpacity === 0) return true;
       if (renderer.getContext().isContextLost()) return deskOpacity < 1;
       const dt = previousTime ? Math.min(now - previousTime, 0.09) : 0.033;
@@ -362,12 +457,18 @@ export function createPetScene(width: number, height: number) {
         current.push(assistant);
         scene.add(assistant.body);
       }
-      desk.update(now, dt, state.busy, state.mood === "sleep" ? 0 : state.busy ? 1 : 0.45);
+      busySince = state.busy ? busySince ?? now : undefined;
+      const fightAge = busySince === undefined ? -1 : (now - busySince) % 9 - 1.55;
+      desk.update(now, dt, state.busy, powered);
       for (const [index, rig] of current.entries()) {
         rig.body.visible = index === 0 || state.busy;
-        if (rig.body.visible) animate(rig, index, now, dt, state);
+        if (rig.body.visible) animate(rig, index, now, dt, state, fightAge);
       }
       renderer.render(scene, camera);
+      if (canSettle && current[0]?.sprite.visible) {
+        stillSince ??= now;
+        if (now - stillSince >= 0.55) captureSettledPose(model, asleep);
+      }
       return true;
     },
   };

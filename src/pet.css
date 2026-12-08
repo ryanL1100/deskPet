@@ -6,6 +6,7 @@
 
 .pet-window.pet-edge-hovered { cursor: grab; }
 .pet-window.pet-edge-hovered:active { cursor: grabbing; }
+.pet-window.pet-prop-hovered { cursor: pointer; }
 
 .pet-stage {
   position: relative;
@@ -19,9 +20,10 @@
 
 .pet-actor {
   position: absolute;
+  top: 31px;
+  left: 10px;
   width: 258px;
   height: 218px;
-  will-change: transform;
   pointer-events: none;
   visibility: hidden;
 }
@@ -77,6 +79,14 @@
   pointer-events: none;
 }
 
+.pet-3d .pet-settled-frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pet-3d .pet-settled-frame[hidden] { display: none; }
+
 .pet {
   position: absolute;
   z-index: 5;
@@ -105,8 +115,13 @@
   pointer-events: none;
 }
 
-.pet[data-mood="sleep"] .zzz { opacity: 1; }
-.zzz span { animation: doze 2.2s ease-in-out infinite; }
+.pet-stage:not(.follow-enabled) .pet[data-mood="sleep"] .zzz { opacity: 1; }
+.pet-stage.powered-off .zzz { opacity: 1; }
+.pet-stage.powered-off .bubble, .pet-stage.powered-off .key-bubbles { display: none; }
+.pet-stage:not(.follow-enabled) .pet[data-mood="sleep"] .zzz span,
+.pet-stage.powered-off .zzz span {
+  animation: doze 2.2s ease-in-out infinite;
+}
 .zzz span:nth-child(2) { animation-delay: -0.65s; }
 .zzz span:nth-child(3) { animation-delay: -1.3s; }
 

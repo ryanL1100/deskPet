@@ -75,7 +75,7 @@ export function createPetFollow(width: number, height: number) {
     ctx.imageSmoothingQuality = "high";
   }
 
-  function paint(atlas: Atlas, frame: number, visible: number, now: number, squash = 1) {
+  function paint(atlas: Atlas, frame: number, visible: number, now: number) {
     const { art, image } = atlas;
     const fit = Math.min(174 / art.width, 145 / art.height) * RUN_SCALE;
     const direction = left ? -1 : 1;
@@ -85,6 +85,7 @@ export function createPetFollow(width: number, height: number) {
     let y = height - 37 * RUN_SCALE + (art.height / 2 - art.floor) * fit;
     let angle = 0;
     let stretch = 1;
+    let squash = 1;
     let alpha = 1;
     switch (trick?.kind) {
       case "roll":
@@ -187,18 +188,14 @@ export function createPetFollow(width: number, height: number) {
       stoppedAt ??= now;
       trick = undefined;
       const age = now - stoppedAt;
-      if (age >= 1) {
+      if (age >= .58) {
         canvas.style.opacity = "0";
         current = undefined;
         anchor = undefined;
         return 1;
       }
-      const landing = ease(age / .34);
-      const walkOut = phase + (1 - phase) * landing;
-      const deskOpacity = ease((age - .34) / .66);
-      const frame = landing >= 1 ? current.art.rest : Math.min(current.art.count - 1, Math.floor(walkOut * current.art.count));
-      const squash = 1 - current.art.squash * Math.sin(landing * Math.PI);
-      paint(current, frame, 1 - deskOpacity, now, squash);
+      const deskOpacity = ease((age - .07) / .51);
+      paint(current, current.art.rest, 1 - deskOpacity, now);
       return deskOpacity;
     },
     reset() {

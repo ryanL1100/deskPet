@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager, State};
 #[derive(Default)]
 pub struct HoverState {
     hovered: AtomicBool,
+    pet_powered_off: AtomicBool,
     geometry_revision: AtomicUsize,
 }
 
@@ -16,6 +17,13 @@ pub fn invalidate_hover(app: &AppHandle) {
 #[tauri::command]
 pub fn pet_hovered(state: State<'_, HoverState>) -> bool {
     state.hovered.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn set_pet_power(window: tauri::WebviewWindow, state: State<'_, HoverState>, powered: bool) {
+    if window.label() == "pet" {
+        state.pet_powered_off.store(!powered, Ordering::Release);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -109,6 +117,7 @@ mod macos {
     }
     extern "C" {
         fn deskpet_is_pinching() -> bool;
+        fn deskpet_fn_is_held() -> bool;
         fn deskpet_evade_pointer(view: *mut std::ffi::c_void) -> bool;
     }
 
@@ -381,7 +390,6 @@ mod macos {
     }
 
     fn evade_pointer(window: &WebviewWindow) -> bool {
-        // Settle the native move on AppKit's main thread before advancing any follow trip.
         let (send, receive) = std::sync::mpsc::channel();
         let scheduled = window.with_webview(move |view| {
             let _ = send.send(unsafe { deskpet_evade_pointer(view.inner()) });
@@ -493,9 +501,11 @@ mod macos {
         let mut bounds_revision = None;
 
         loop {
+            let powered = !hover.pet_powered_off.load(Ordering::Acquire);
+            let interacting = unsafe { deskpet_fn_is_held() };
             let (follow_enabled, dim_enabled) = {
                 let cfg = state.cfg.lock().unwrap();
-                (cfg.pet.follow_pointer, cfg.pet.dim_on_hover)
+                (powered && cfg.pet.follow_pointer, powered && cfg.pet.dim_on_hover)
             };
             if last_access_check.map_or(true, |last: Instant| last.elapsed() >= Duration::from_secs(1)) {
                 last_access_check = Some(Instant::now());
@@ -558,26 +568,26 @@ mod macos {
                             || CGEventSourceButtonState(SESSION, 0)
                             || CGEventSourceButtonState(SESSION, 1)
                     };
-                    // A follow trip already owns the window position. As it passes under
-                    // the cursor, even small cursor movements must not trigger evasion.
-                    let evaded = distance > 0.0 && !busy && follow.trip.is_none()
-                        && evade_pointer(&window);
-                    if !follow_enabled || evaded {
+                    if !powered || interacting {
                         follow.finish(&app, now);
                         follow.landing.reset(point, now);
-                        if evaded {
-                            bounds_revision = None;
-                        }
                     } else if busy {
                         follow.finish(&app, now);
                         follow.landing.observe(point, now, true);
-                    } else {
+                    } else if follow.trip.is_none() && distance > 0.0 && evade_pointer(&window) {
+                        // A stationary cursor must not trigger a return trip after evasion.
+                        follow.landing.reset(point, now);
+                        bounds_revision = None;
+                    } else if follow_enabled {
                         follow.update(&app, &window, point, now);
+                    } else {
+                        follow.finish(&app, now);
+                        follow.landing.reset(point, now);
                     }
                 }
                 previous = Some((point, now));
 
-                let hovered = if dim_enabled && follow.trip.is_none() && !unsafe { deskpet_is_pinching() } {
+                let hovered = if dim_enabled && !interacting && follow.trip.is_none() && !unsafe { deskpet_is_pinching() } {
                     let revision = hover.geometry_revision.load(Ordering::Relaxed);
                     if bounds_revision != Some(revision) {
                         hover_bounds = visible_bounds(&window);

@@ -57,9 +57,6 @@ pub struct PetConfig {
     pub last_rotation_date: Option<String>,
     pub always_on_top: bool,
     pub scale: f32,
-    /// 每秒游走像素上限
-    pub wander_speed: f32,
-    pub wander_enabled: bool,
     #[serde(default)]
     pub follow_pointer: bool,
     #[serde(default = "default_true")]
@@ -73,8 +70,6 @@ impl Default for PetConfig {
             last_rotation_date: None,
             always_on_top: true,
             scale: 1.0,
-            wander_speed: 42.0,
-            wander_enabled: true,
             follow_pointer: false,
             dim_on_hover: true,
         }
@@ -105,15 +100,20 @@ mod tests {
     use chrono::NaiveDate;
 
     #[test]
-    fn older_pet_configs_ignore_click_through_and_enable_hover_dimming() {
+    fn older_pet_configs_ignore_removed_fields_and_enable_hover_dimming() {
         let mut value = serde_json::to_value(PetConfig::default()).unwrap();
         let fields = value.as_object_mut().unwrap();
         fields.insert("click_through".to_owned(), true.into());
+        fields.insert("wander_speed".to_owned(), 42.into());
+        fields.insert("wander_enabled".to_owned(), true.into());
         fields.remove("dim_on_hover");
         fields.remove("last_rotation_date");
         fields.insert("follow_pointer".to_owned(), true.into());
         let pet: PetConfig = serde_json::from_value(value).unwrap();
-        assert!(serde_json::to_value(&pet).unwrap().get("click_through").is_none());
+        let saved = serde_json::to_value(&pet).unwrap();
+        assert!(saved.get("click_through").is_none());
+        assert!(saved.get("wander_speed").is_none());
+        assert!(saved.get("wander_enabled").is_none());
         assert!(pet.dim_on_hover);
         assert!(pet.follow_pointer);
         assert!(pet.last_rotation_date.is_none());

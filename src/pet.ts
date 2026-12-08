@@ -1,7 +1,7 @@
 import "./pet.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { currentMonitor, getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { physicalKeyCode } from "./input-props";
 import { isPetModel } from "./pet-models";
 import type { createPetScene, PetModel, PetMood } from "./pet-scene";
@@ -10,8 +10,6 @@ type Mood = PetMood;
 type FollowMotion = { left: boolean; speed: number };
 type PointerFeedback = { dx: number; dy: number; speed: number; buttons: number; scroll: number };
 type PetSettings = {
-  wander_speed?: number;
-  wander_enabled?: boolean;
   follow_pointer?: boolean;
   dim_on_hover?: boolean;
   model?: PetModel;
@@ -60,16 +58,10 @@ export function mount() {
   const lastKey = new Map<number, { time: number; local: boolean }>();
   const keyPopups = new Map<number, HTMLSpanElement>();
   let runningKeyBubble: HTMLSpanElement | undefined;
-  let posX = 10;
-  let posY = 31;
-  let tgtX = posX;
-  let tgtY = posY;
-  let speed = 42;
-  let wander = true;
   let followPointer = false;
+  let powered = true;
   let dimOnHover = false;
   let hovered = false;
-  let pauseUntil = 0;
   let baseMood: Mood = "idle";
   let transient: { mood: Mood; until: number } | undefined;
   let bubbleTimer: number | undefined;
@@ -155,7 +147,7 @@ export function mount() {
         lastDraw = -Infinity;
       });
       renderer.prepareModel(model);
-      sceneHost.replaceChildren(renderer.canvas, renderer.followCanvas);
+      sceneHost.replaceChildren(renderer.canvas, renderer.settledCanvas, renderer.followCanvas);
       scene = renderer;
       lastDraw = -Infinity;
     }).catch((error) => console.warn("DeskPet 3D setup failed", error))
@@ -176,28 +168,7 @@ export function mount() {
     if (revision === visibilityRevision) setVisibility(visible);
   }).catch((error) => console.warn("DeskPet visibility unavailable", error));
 
-  function bounds() {
-    const w = stage.offsetWidth;
-    const h = stage.offsetHeight;
-    const pad = 6;
-    return {
-      minX: pad,
-      maxX: Math.max(pad, w - actor.offsetWidth - pad),
-      minY: pad + 14,
-      maxY: Math.max(pad + 14, h - actor.offsetHeight - pad),
-    };
-  }
-
-  function pickTarget() {
-    const b = bounds();
-    tgtX = b.minX + Math.random() * (b.maxX - b.minX);
-    tgtY = b.minY + Math.random() * (b.maxY - b.minY);
-  }
-
-  let last = performance.now();
   function frame(now: number) {
-    const dt = Math.min(0.06, (now - last) / 1000);
-    last = now;
     if (preview) {
       setStage(preview.scale, preview.x, preview.y);
       preview = undefined;
@@ -205,7 +176,7 @@ export function mount() {
 
     const inactive = now - lastInteraction > 45_000;
     const busy = now < busyUntil;
-    const mood = transient && now < transient.until
+    const mood = !powered ? "sleep" : transient && now < transient.until
       ? transient.mood
       : inactive ? "sleep"
         : busy || now < livelyUntil ? "active"
@@ -220,8 +191,9 @@ export function mount() {
           busy: double,
           facing: actor.dataset.facing === "left" ? -0.75 : 0.60,
           tracking: following,
+          followEnabled: followPointer,
           idleSeconds: (now - lastInteraction) / 1000,
-          canTakeBreak: !inactive && !busy && now >= livelyUntil && !(transient && now < transient.until),
+          canTakeBreak: powered && !inactive && !busy && now >= livelyUntil && !(transient && now < transient.until),
         })) {
           actor.classList.add("rendering-3d");
           if (runningKeyBubble) {
@@ -240,24 +212,11 @@ export function mount() {
       }
     }
 
-    if (shown && wander && !followPointer && !pinching && !inactive && now > pauseUntil) {
-      const dx = tgtX - posX;
-      const dy = tgtY - posY;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 2.5) {
-        pickTarget();
-      } else {
-        const step = Math.min(speed * dt, dist);
-        posX += (dx / dist) * step;
-        posY += (dy / dist) * step;
-      }
-    }
-
-    actor.style.transform = `translate3d(${posX.toFixed(1)}px, ${posY.toFixed(1)}px, 0)`;
     requestAnimationFrame(frame);
   }
 
   function applyMood(mood: Mood, duration?: number) {
+    if (!powered) return;
     if (duration) {
       transient = { mood, until: performance.now() + duration };
     } else {
@@ -266,39 +225,36 @@ export function mount() {
   }
 
   function showBubble(text: string) {
-    if (!text) return;
+    if (!powered || !text) return;
     bubbleEl.textContent = text;
     bubbleEl.classList.add("show");
     clearTimeout(bubbleTimer);
     bubbleTimer = window.setTimeout(() => bubbleEl.classList.remove("show"), 2800);
   }
 
-  // ---------- 窗口在整个屏幕范围内"漫游" ----------
-  async function relocate() {
-    try {
-      const mon = await currentMonitor();
-      if (!mon) return;
-      const scale = mon.scaleFactor;
-      const inner = await win.innerSize();
-      const ww = inner.width;
-      const wh = inner.height;
-      const pad = 28 * scale;
-      const minX = mon.position.x + pad;
-      const minY = mon.position.y + pad;
-      const maxX = mon.position.x + mon.size.width - ww - pad;
-      const maxY = mon.position.y + mon.size.height - wh - pad;
-      if (maxX <= minX || maxY <= minY) return;
-      const x = minX + Math.random() * (maxX - minX);
-      const y = minY + Math.random() * (maxY - minY);
-      if (followPointer || pinching || !shown) return;
-      await win.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
-    } catch {
-      /* 无显示器信息时保持原位 */
-    }
+  function updatePower(next: boolean, now: number) {
+    powered = next;
+    stage.classList.toggle("powered-off", !powered);
+    lastInteraction = now;
+    livelyUntil = busyUntil = 0;
+    baseMood = "idle";
+    transient = undefined;
+    following = undefined;
+    recentKeys.length = 0;
+    keyBubbles.replaceChildren();
+    keyPopups.clear();
+    runningKeyBubble = undefined;
+    clearTimeout(bubbleTimer);
+    bubbleEl.classList.remove("show");
+    bubbleEl.textContent = "";
+    updateHoverAppearance();
+    lastDraw = -Infinity;
+    void invoke("set_pet_power", { powered }).catch((error) => console.warn("DeskPet power update failed", error));
   }
 
   // ---------- 交互 ----------
   function tapKey(code: number, now: number) {
+    if (!powered) return;
     const renderer = activeScene();
     if (!renderer) return;
     const key = renderer.keyboard(code, now / 1000);
@@ -324,30 +280,38 @@ export function mount() {
   }
 
   function tapMouse(buttons: number, scroll: number, now: number) {
+    if (!powered) return;
     const renderer = activeScene();
     if (renderer) renderer.pointer(buttons, scroll, now / 1000);
   }
 
   function controlAt(e: MouseEvent) {
     const rect = sceneHost.getBoundingClientRect();
-    return activeScene()?.hit(
+    const control = activeScene()?.hit(
       (e.clientX - rect.x) / rect.width * 2 - 1,
       1 - (e.clientY - rect.y) / rect.height * 2,
     );
+    return powered || (control?.type === "prop" && control.prop === "lamp") ? control : undefined;
   }
 
   function isPetEdge(event: MouseEvent) {
     const { innerWidth: width, innerHeight: height } = window;
     const { clientX: x, clientY: y } = event;
-    // Match petBody in the native pinch and evasion handlers.
+    // Match petBody in the native pinch handler.
     const edge = Math.min(width, height) * 0.12;
     return x < edge || x >= width - edge || y < edge || y >= height - edge;
   }
 
   app.addEventListener("pointermove", (event) => {
-    app.classList.toggle("pet-edge-hovered", !pinching && isPetEdge(event));
+    const edge = !pinching && isPetEdge(event);
+    app.classList.toggle("pet-edge-hovered", edge);
+    app.classList.toggle("pet-prop-hovered", !pinching && !edge && controlAt(event)?.type === "prop");
+    updateHoverAppearance();
   });
-  app.addEventListener("pointerleave", () => app.classList.remove("pet-edge-hovered"));
+  app.addEventListener("pointerleave", () => {
+    app.classList.remove("pet-edge-hovered", "pet-prop-hovered");
+    updateHoverAppearance();
+  });
 
   app.addEventListener("pointerdown", async (e) => {
     if (pinching || !(e.target instanceof Node)) return;
@@ -355,14 +319,18 @@ export function mount() {
     const now = performance.now();
     const control = !edge && actor.contains(e.target) ? controlAt(e) : undefined;
     if (control) {
+      if (control.type === "prop" && e.button !== 0) return;
       e.preventDefault();
       lastLocalClick = lastInteraction = now;
       if (control.type === "key") tapKey(control.code, now);
-      else tapMouse(control.mask, 0, now);
+      else if (control.type === "mouse") tapMouse(control.mask, 0, now);
+      else {
+        const next = activeScene()?.interact(control.prop, now / 1000);
+        if (typeof next === "boolean") updatePower(next, now);
+      }
       return;
     }
     if (e.button !== 0 || !(edge || petEl.contains(e.target))) return;
-    pauseUntil = now + 1400;
     try {
       await win.startDragging();
     } catch {
@@ -383,6 +351,7 @@ export function mount() {
 
   // ---------- 后端事件 ----------
   function handleKey(code: number, local: boolean) {
+    if (!powered) return;
     const now = performance.now();
     const previous = lastKey.get(code);
     if (previous && previous.local !== local && now - previous.time < 50) return;
@@ -409,8 +378,9 @@ export function mount() {
   listen<number>("pet://key", ({ payload: code }) => handleKey(code, false)).catch(() => {});
 
   listen<PointerFeedback>("pet://pointer", ({ payload }) => {
+    if (!powered) return;
     const now = performance.now();
-    lastInteraction = now;
+    if (payload.buttons || payload.scroll || Math.hypot(payload.dx, payload.dy) >= 3) lastInteraction = now;
     if (Math.abs(payload.dx) >= 1.5) actor.dataset.facing = payload.dx < 0 ? "left" : "right";
     if (payload.speed > 730) livelyUntil = now + 780;
     if (!shown) return;
@@ -426,22 +396,24 @@ export function mount() {
   }).catch(() => {});
 
   function updateConfig(cfg: PetSettings) {
-    if (typeof cfg.wander_speed === "number") speed = cfg.wander_speed;
-    if (typeof cfg.wander_enabled === "boolean") wander = cfg.wander_enabled;
     if (typeof cfg.dim_on_hover === "boolean") {
       dimOnHover = cfg.dim_on_hover;
       updateHoverAppearance();
     }
     if (typeof cfg.follow_pointer === "boolean") {
+      const changed = followPointer !== cfg.follow_pointer;
       followPointer = cfg.follow_pointer;
+      stage.classList.toggle("follow-enabled", followPointer);
       if (!followPointer) following = undefined;
       updateHoverAppearance();
+      if (changed && configReady && shown) showBubble(followPointer ? "鼠标跟随已开启" : "鼠标跟随已关闭");
     }
     if (isPetModel(cfg.model) && cfg.model !== model) setModel(cfg.model);
   }
 
   function updateHoverAppearance() {
-    stage.classList.toggle("hover-dimmed", shown && dimOnHover && hovered && !pinching && !following);
+    stage.classList.toggle("hover-dimmed", powered && shown && dimOnHover && hovered && !pinching && !followPointer
+      && !app.classList.contains("pet-prop-hovered"));
   }
 
   let hoverRevision = 0;
@@ -459,7 +431,7 @@ export function mount() {
   }).catch((error) => console.warn("DeskPet hover state unavailable", error));
 
   listen<FollowMotion | null>("pet://following", ({ payload }) => {
-    following = shown && followPointer ? (payload ?? undefined) : undefined;
+    following = powered && shown && followPointer ? (payload ?? undefined) : undefined;
     if (following) {
       for (const bubble of keyPopups.values()) bubble.remove();
       keyPopups.clear();
@@ -509,12 +481,5 @@ export function mount() {
     .catch((error) => console.warn("DeskPet initial configuration unavailable", error))
     .finally(() => { configReady = true; });
 
-  pickTarget();
   requestAnimationFrame(frame);
-
-  // 每 11 秒有 55% 概率换一个屏幕位置，营造"在桌面上到处跑"
-  window.setInterval(() => {
-    if (shown && wander && !followPointer && !pinching && performance.now() > pauseUntil
-      && performance.now() - lastInteraction < 45_000 && Math.random() < 0.55) void relocate();
-  }, 11000);
 }

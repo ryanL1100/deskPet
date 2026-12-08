@@ -14,8 +14,6 @@ type AppConfig = {
     model: PetModel;
     always_on_top: boolean;
     scale: number;
-    wander_speed: number;
-    wander_enabled: boolean;
     follow_pointer: boolean;
     dim_on_hover: boolean;
   };
@@ -196,7 +194,7 @@ function deviceTab(): string {
       <span id="keyboard-status">${keyboardStatus()}</span>
     </div></div>
     <div class="row"><div class="label">避让与缩放</div><div class="grow">
-      鼠标进入主体时工位会立即移开。将指针放在窗口外圈，可双指捏合缩放或按住拖动
+      鼠标移入工位主体时避让。按住 Fn 可操作工位，窗口外圈可拖动或捏合缩放
     </div></div>
     <div class="row"><div class="label">悬停变淡</div><div class="grow">
       <label class="switch"><input type="checkbox" data-field="pet.dim_on_hover" ${cfg.pet.dim_on_hover ? "checked" : ""} /><span></span></label>
@@ -204,15 +202,7 @@ function deviceTab(): string {
     </div></div>
     <div class="row"><div class="label">惰性跟随</div><div class="grow">
       <label class="switch"><input type="checkbox" data-field="pet.follow_pointer" ${cfg.pet.follow_pointer ? "checked" : ""} /><span></span></label>
-      <span style="margin-left:10px;color:var(--muted)">F10 切换。鼠标移远并停稳后，宠物才会跑过去坐下</span>
-    </div></div>
-    <div class="row"><div class="label">自由游走</div><div class="grow">
-      <label class="switch"><input type="checkbox" data-field="pet.wander_enabled" ${cfg.pet.wander_enabled ? "checked" : ""} /><span></span></label>
-      <span style="margin-left:10px;color:var(--muted)">在闲暇时自动换位置</span>
-    </div></div>
-    <div class="row"><div class="label">游走速度</div><div class="grow">
-      <input type="number" data-field="pet.wander_speed" value="${cfg.pet.wander_speed}" min="5" max="200" step="1" style="width:90px" />
-      <span style="margin-left:8px;color:var(--muted)">像素 / 秒</span>
+      <span style="margin-left:10px;color:var(--muted)">F10 切换。鼠标移远并停稳后跟随，按住 Fn 时暂停</span>
     </div></div>
     <div class="row"><div class="label">开机自启</div><div class="grow">
       <label class="switch"><input type="checkbox" data-field="launch_at_login" ${cfg.launch_at_login ? "checked" : ""} /><span></span></label>

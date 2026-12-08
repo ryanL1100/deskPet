@@ -8,6 +8,10 @@ bool deskpet_is_pinching(void) {
     return atomic_load_explicit(&previewActive, memory_order_relaxed);
 }
 
+bool deskpet_fn_is_held(void) {
+    return (NSEvent.modifierFlags & NSEventModifierFlagFunction) != 0;
+}
+
 static NSRect petBody(NSRect frame) {
     // Keep the window's outer ring available for dragging (isPetEdge in pet.ts).
     CGFloat edge = fmin(NSWidth(frame), NSHeight(frame)) * 0.12;
@@ -44,7 +48,7 @@ static NSPoint evasionOrigin(NSRect frame, NSRect workArea, NSPoint cursor) {
 
 bool deskpet_evade_pointer(void *view) {
     NSWindow *window = ((__bridge WKWebView *)view).window;
-    if (!window.isVisible || deskpet_is_pinching() || NSEvent.pressedMouseButtons) return false;
+    if (!window.isVisible || deskpet_is_pinching() || deskpet_fn_is_held() || NSEvent.pressedMouseButtons) return false;
     NSRect frame = window.frame;
     NSPoint cursor = NSEvent.mouseLocation;
     if (!NSPointInRect(cursor, petBody(frame))) return false;

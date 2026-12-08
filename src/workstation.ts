@@ -5,6 +5,12 @@ import { keyboardRows } from "./input-props";
 const keyFlashDuration = 0.24;
 const clickFlashDuration = 0.26;
 
+export type DeskProp = "lamp" | "kettle" | "cup" | "snack";
+type Control =
+  | { type: "key"; code: number }
+  | { type: "mouse"; mask: number }
+  | { type: "prop"; prop: DeskProp };
+
 export function createWorkstation(scene: T.Scene) {
   const furniture = new T.Group();
   scene.add(furniture);
@@ -43,6 +49,9 @@ export function createWorkstation(scene: T.Scene) {
     const el = mesh(new T.SphereGeometry(1, 24, 16), mat, at, parent);
     el.scale.set(...size);
     return el;
+  }
+  function interactive(item: T.Object3D, prop: DeskProp) {
+    item.userData.control = { type: "prop", prop } satisfies Control;
   }
   function pole(
     a: Pos,
@@ -271,23 +280,6 @@ export function createWorkstation(scene: T.Scene) {
   screenArt.height = 576;
   const screenCtx = screenArt.getContext("2d")!;
   screenCtx.scale(2, 2);
-  screenCtx.fillStyle = "#16232b";
-  screenCtx.fillRect(0, 0, 512, 288);
-  screenCtx.fillStyle = "#23353e";
-  screenCtx.fillRect(0, 0, 512, 44);
-  screenCtx.fillRect(0, 44, 33, 244);
-  screenCtx.fillStyle = "#20413f";
-  screenCtx.fillRect(72, 10, 135, 34);
-  for (const [index, color] of ["#ec9380", "#f1c47e", "#9cd2a4"].entries()) {
-    screenCtx.fillStyle = color;
-    screenCtx.beginPath();
-    screenCtx.arc(17 + index * 17, 22, 4, 0, Math.PI * 2);
-    screenCtx.fill();
-  }
-  screenCtx.font = "bold 17px Menlo, monospace";
-  screenCtx.fillStyle = "#bce7d3";
-  screenCtx.fillText("deskpet.ts", 86, 32);
-  screenCtx.font = "bold 24px Menlo, monospace";
   const types = "#8ec7ff";
   const keyword = "#d5aef4";
   const text = "#e5eee9";
@@ -300,21 +292,68 @@ export function createWorkstation(scene: T.Scene) {
     [["cat.", text], ["sit", types], ["(", text], ["'desk'", string], [");", text]],
     [["cat.", text], ["on", types], ["(", text], ["'key'", string], [", ", separator], ["type", types], [");", text]],
     [["cat.", text], ["on", types], ["(", text], ["'click'", string], [", ", separator], ["tap", types], [");", text]],
+    [],
+    [["const ", keyword], ["desk ", text], ["= ", separator], ["cat.", text], ["desk", types], [";", text]],
+    [["desk.", text], ["lamp", types], [".", text], ["turnOn", types], ["();", text]],
+    [["await ", keyword], ["desk.", text], ["kettle", types], [".", text], ["boil", types], ["();", text]],
+    [["desk.", text], ["tea", types], [".", text], ["pour", types], ["();", text]],
+    [["cat.", text], ["takeBreak", types], ["(", text], ["'tea'", string], [");", text]],
+    [],
+    [["export ", keyword], ["default ", keyword], ["cat;", text]],
   ] as const;
-  for (const [index, line] of lines.entries()) {
-    const y = 78 + index * 34;
-    screenCtx.fillStyle = "#80969e";
-    screenCtx.fillText(String(index + 1), 47, y);
-    let x = 82;
-    for (const [token, color] of line) {
+  const screenMap = texture(screenArt);
+  const lineLengths = lines.map((line) => line.reduce<number>((length, [token]) => length + token.length, 0));
+  let typedLine = 5;
+  let typedColumn = lineLengths[typedLine];
+  let codeScroll = 0;
+  let screenDirty = true;
+  function paintScreen() {
+    screenCtx.fillStyle = "#16232b";
+    screenCtx.fillRect(0, 0, 512, 288);
+    screenCtx.fillStyle = "#23353e";
+    screenCtx.fillRect(0, 0, 512, 44);
+    screenCtx.fillRect(0, 44, 33, 244);
+    screenCtx.fillStyle = "#20413f";
+    screenCtx.fillRect(72, 10, 135, 34);
+    for (const [index, color] of ["#ec9380", "#f1c47e", "#9cd2a4"].entries()) {
       screenCtx.fillStyle = color;
-      screenCtx.fillText(token, x, y);
-      x += screenCtx.measureText(token).width;
+      screenCtx.beginPath();
+      screenCtx.arc(17 + index * 17, 22, 4, 0, Math.PI * 2);
+      screenCtx.fill();
     }
+    screenCtx.font = "bold 17px Menlo, monospace";
+    screenCtx.fillStyle = "#bce7d3";
+    screenCtx.fillText("deskpet.ts", 86, 32);
+    screenCtx.save();
+    screenCtx.beginPath();
+    screenCtx.rect(34, 44, 478, 244);
+    screenCtx.clip();
+    screenCtx.font = "bold 24px Menlo, monospace";
+    for (let index = Math.max(0, Math.floor(codeScroll / 34) - 1); index <= typedLine; index++) {
+      const y = 78 + index * 34 - codeScroll;
+      screenCtx.fillStyle = "#80969e";
+      screenCtx.fillText(String(index + 1), 41, y);
+      let x = 82;
+      let remaining = index === typedLine ? typedColumn : Infinity;
+      for (const [token, color] of lines[index % lines.length]) {
+        const visible = token.slice(0, remaining);
+        screenCtx.fillStyle = color;
+        screenCtx.fillText(visible, x, y);
+        x += screenCtx.measureText(visible).width;
+        remaining -= visible.length;
+      }
+      if (index === typedLine) {
+        screenCtx.fillStyle = "#bce7d3";
+        screenCtx.fillRect(x + 2, y - 19, 2, 22);
+      }
+    }
+    screenCtx.restore();
+    screenMap.needsUpdate = true;
   }
+  paintScreen();
   const pixel = mesh(
     new T.PlaneGeometry(1.729, 0.93),
-    new T.MeshBasicMaterial({ map: texture(screenArt), toneMapped: false }),
+    new T.MeshBasicMaterial({ map: screenMap, toneMapped: false }),
     [0, 0.022, 0.066],
     screen,
   );
@@ -328,11 +367,12 @@ export function createWorkstation(scene: T.Scene) {
   const reflector = material("#ded0aa", 0.49, 0.1);
   const lampX = 1.97,
     lampZ = 0.18;
-  mesh(new T.CylinderGeometry(0.258, 0.273, 0.052, 40), lampColor, [
+  const lampBase = mesh(new T.CylinderGeometry(0.258, 0.273, 0.052, 40), lampColor, [
     lampX,
     1.23,
     lampZ,
   ]);
+  interactive(lampBase, "lamp");
   pole([lampX, 1.25, lampZ], [lampX - 0.11, 1.94, lampZ - 0.1], 0.029, frame);
   pole(
     [lampX - 0.11, 1.94, lampZ - 0.1],
@@ -345,6 +385,7 @@ export function createWorkstation(scene: T.Scene) {
   shade.rotation.z = -0.28;
   shade.rotation.x = 0.3;
   furniture.add(shade);
+  interactive(shade, "lamp");
   const shadeMesh = mesh(
     new T.CylinderGeometry(0.109, 0.259, 0.229, 48, 1, true),
     lampColor,
@@ -369,6 +410,9 @@ export function createWorkstation(scene: T.Scene) {
     }),
     shade,
   );
+  const lampLight = new T.PointLight("#ffbe6d", 0, 2.3, 2);
+  lampLight.position.set(lampX + 0.19, 1.93, lampZ + 0.09);
+  furniture.add(lampLight);
   const lip = mesh(
     new T.TorusGeometry(0.254, 0.012, 8, 48),
     lampColor,
@@ -387,17 +431,74 @@ export function createWorkstation(scene: T.Scene) {
   const teaCup = new T.Group();
   teaCup.position.copy(cupRest);
   furniture.add(teaCup);
-  mesh(new T.CylinderGeometry(0.219, 0.218, 0.028, 32), coaster, [
+  interactive(teaCup, "cup");
+  const saucer = mesh(new T.CylinderGeometry(0.219, 0.218, 0.028, 32), coaster, [
     cx,
     1.221,
     cz,
   ]);
+  interactive(saucer, "cup");
   mesh(new T.CylinderGeometry(0.15, 0.114, 0.25, 40, 1, true), cup, [0, 0, 0], teaCup).material.side = T.DoubleSide;
-  mesh(new T.CylinderGeometry(0.126, 0.12, 0.011, 40), tea, [0, 0.097, 0], teaCup);
+  const teaSurface = mesh(new T.CylinderGeometry(0.126, 0.12, 0.011, 40), tea, [0, 0.097, 0], teaCup);
   const cupLip = mesh(new T.TorusGeometry(0.146, 0.012, 10, 40), cup, [0, 0.125, 0], teaCup);
   cupLip.rotation.x = Math.PI / 2;
   mesh(new T.TorusGeometry(0.078, 0.018, 9, 28), cup, [-0.157, 0.016, 0], teaCup);
   contact(cx, 1.205, cz, 0.59, 0.59, 0.27);
+
+  const kettleRest = new T.Vector3(1.88, 1.21, 0.73);
+  const kettle = new T.Group();
+  furniture.add(kettle);
+  interactive(kettle, "kettle");
+  const enamel = material("#79a7a0", 0.36, 0.14);
+  oval([0.22, 0.24, 0.21], [0, 0.23, 0], enamel, kettle);
+  mesh(new T.CylinderGeometry(0.165, 0.18, 0.052, 24), enamel, [0, 0.42, 0], kettle);
+  oval([0.045, 0.037, 0.045], [0, 0.47, 0], frame, kettle);
+  const kettleHandle = mesh(new T.TorusGeometry(0.13, 0.026, 8, 24), frame, [0.19, 0.26, 0], kettle);
+  kettleHandle.rotation.y = Math.PI / 5;
+  pole([-0.14, 0.20, 0], [-0.32, 0.34, 0], 0.051, enamel, kettle);
+  pole([-0.32, 0.34, 0], [-0.39, 0.41, 0], 0.041, enamel, kettle);
+  const spout = new T.Vector3(-0.39, 0.41, 0);
+  const stream = mesh(
+    new T.CylinderGeometry(1, 1, 1, 10),
+    new T.MeshBasicMaterial({ color: "#f2ba79", transparent: true, opacity: 0.8 }),
+    [0, 0, 0],
+  );
+  stream.castShadow = false;
+  const steamPuffs = [0, 1, 2].map(() => {
+    const puff = oval([1, 1, 1], [0, 0, 0], new T.MeshBasicMaterial({
+      color: "#fff0d8", transparent: true, opacity: 0, depthWrite: false,
+    }));
+    puff.castShadow = false;
+    return puff;
+  });
+  const plate = new T.Group();
+  plate.position.set(1.64, 1.241, 1.26);
+  furniture.add(plate);
+  interactive(plate, "snack");
+  mesh(new T.CylinderGeometry(0.28, 0.23, 0.048, 32), cup, [0, 0, 0], plate);
+  const cake = new T.Group();
+  furniture.add(cake);
+  interactive(cake, "snack");
+  const sponge = material("#e9af69");
+  const icing = material("#f0d2a2");
+  mesh(new T.CylinderGeometry(0.135, 0.135, 0.11, 3), sponge, [0, 0.055, 0], cake);
+  mesh(new T.CylinderGeometry(0.137, 0.135, 0.024, 3), icing, [0, 0.117, 0], cake);
+  oval([0.046, 0.027, 0.041], [0.025, 0.147, 0], material("#a93d4a"), cake);
+  oval([0.061, 0.023, 0.067], [0.14, 0.04, 0.04], sponge, plate);
+  const cakeRest = new T.Vector3(1.56, 1.279, 1.23);
+  const pourTarget = new T.Vector3();
+  const flow = new T.Vector3();
+  const vertical = new T.Vector3(0, 1, 0);
+
+  const sparks = new T.Group();
+  sparks.position.set(-1.02, 1.94, 0.27);
+  furniture.add(sparks);
+  [0, 1, 2].forEach((index) => {
+    const glint = box([0.17 - index * 0.025, 0.065, 0.045], [index * 0.15 - 0.16, index === 1 ? 0.13 : 0, 0],
+      new T.MeshBasicMaterial({ color: index === 1 ? "#fff6c4" : "#ffd26e" }), 0.014, sparks);
+    glint.rotation.z = 0.8 - index * 0.68;
+    glint.castShadow = false;
+  });
 
   box([2.75, 0.024, 0.86], [0.34, 1.229, -0.72], mat, 0.012);
   const keyboard = new T.Group();
@@ -531,18 +632,58 @@ export function createWorkstation(scene: T.Scene) {
   const raycaster = new T.Raycaster();
   furniture.updateMatrixWorld(true);
 
-  type Control =
-    | { type: "key"; code: number }
-    | { type: "mouse"; mask: number };
   return {
     furniture,
     chairs: [mainChair, secondChair],
     teaCup,
     cupRest,
+    updateBreak(now: number, lamp: number, boil: number, pour: number, fill: number,
+      bite: number, snackPoint: T.Vector3, impact: number) {
+      lampLight.intensity = lamp * 2.8;
+      (lampBulb.material as T.MeshStandardMaterial).emissiveIntensity = 0.28 + lamp * 1.75;
+      kettle.position.copy(kettleRest);
+      kettle.rotation.z = pour * 0.35;
+      // Rotate around the rim of the base that stays on the desktop.
+      kettle.position.x -= (1 - Math.cos(kettle.rotation.z)) * 0.17;
+      kettle.position.y += Math.sin(kettle.rotation.z) * 0.17;
+      kettle.updateMatrixWorld(true);
+      const tip = pourTarget.copy(spout);
+      kettle.localToWorld(tip);
+      flow.copy(cupRest).addScaledVector(vertical, 0.08).sub(tip);
+      stream.visible = pour > 0.72;
+      stream.position.copy(tip).addScaledVector(flow, 0.5);
+      stream.scale.set(0.015, flow.length(), 0.015);
+      stream.quaternion.setFromUnitVectors(vertical, flow.normalize());
+      teaSurface.position.y = 0.097 - (1 - fill) * 0.117;
+      teaSurface.visible = fill > 0;
+      for (const [index, puff] of steamPuffs.entries()) {
+        const rise = (now * 0.75 + index / steamPuffs.length) % 1;
+        puff.visible = boil > 0.04;
+        puff.position.copy(tip);
+        puff.position.x += Math.sin(now * 2.5 + index) * rise * 0.11;
+        puff.position.y += rise * 0.46;
+        puff.scale.setScalar(0.04 + rise * 0.11);
+        puff.material.opacity = boil * (1 - rise) * 0.34;
+      }
+      cake.visible = bite < 1;
+      cake.position.copy(cakeRest).lerp(snackPoint, bite);
+      cake.scale.setScalar(1 - bite * 0.4);
+      sparks.visible = impact > 0;
+      sparks.scale.setScalar(0.4 + impact);
+    },
     keyboard(code: number, time?: number) {
       const cap = caps.get(code);
       if (!cap) return;
-      if (time !== undefined) cap.until = time + keyFlashDuration;
+      if (time !== undefined) {
+        cap.until = time + keyFlashDuration;
+        if (typedColumn >= lineLengths[typedLine % lines.length]) {
+          typedLine++;
+          typedColumn = 0;
+        } else {
+          typedColumn++;
+        }
+        screenDirty = true;
+      }
       const target = cap.mesh.getWorldPosition(new T.Vector3());
       target.y += 0.045;
       return { target, label: cap.label };
@@ -583,12 +724,21 @@ export function createWorkstation(scene: T.Scene) {
           }
           return true;
         });
-      if (!first) return;
-      return (first.object.userData.control ??
-        first.object.parent?.parent?.userData.control) as Control | undefined;
+      for (let item: T.Object3D | null | undefined = first?.object; item; item = item.parent) {
+        const control = item.userData.control as Control | undefined;
+        if (control) return control;
+      }
     },
-    update(now: number, dt: number, busy: boolean, work: number) {
+    update(now: number, dt: number, busy: boolean, powered: boolean) {
       secondChair.visible = busy;
+      pixel.visible = powered;
+      if (!powered) return;
+      const targetScroll = Math.max(0, typedLine - 5) * 34;
+      if (screenDirty || codeScroll !== targetScroll) {
+        codeScroll = Math.min(targetScroll, codeScroll + dt * 280);
+        paintScreen();
+        screenDirty = false;
+      }
       for (const key of caps.values()) {
         const active = key.until > now;
         key.mesh.material = active ? pressed : key.material;
@@ -603,7 +753,6 @@ export function createWorkstation(scene: T.Scene) {
       wheel.position.y = clickUntil[2] > now ? 0.163 : 0.174;
       if (scrollUntil > now)
         wheelTreads.rotation.y += dt * 19 * scrollDirection;
-      (lampBulb.material as T.MeshStandardMaterial).emissiveIntensity = 0.28 + work * 0.2;
     },
   };
 }

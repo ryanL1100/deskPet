@@ -1053,6 +1053,7 @@ fn main() {
             input::keyboard_input_allowed,
             input::request_keyboard_input,
             input::pet_hovered,
+            input::set_pet_power,
             get_logs,
             clear_logs,
             bt_start,
